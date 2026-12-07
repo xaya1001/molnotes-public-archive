@@ -1,8 +1,20 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from "vue";
+import {
+  computed,
+  nextTick,
+  reactive,
+  ref,
+  useId,
+  type ComponentPublicInstance,
+} from "vue";
 import MoleculeView from "../MoleculeView.vue";
 import MatrixCellEvidence from "./MatrixCellEvidence.vue";
-import { matrixCellId, type MatrixModel } from "./model.ts";
+import {
+  matrixCellId,
+  type MatrixColumn,
+  type MatrixModel,
+  type MatrixRow,
+} from "./model.ts";
 
 /**
  * Guess first, then look. The reader answers each cell in `model.required`
@@ -48,6 +60,16 @@ const current = (id: string) => draft[id] ?? props.answers[id] ?? null;
 const answered = (id: string) => props.answers[id] !== undefined;
 const complete = computed(() => props.model.isComplete(props.answers));
 const selected = ref<string | null>(null);
+const evidenceId = `${useId()}-evidence`;
+const detailRef = ref<HTMLElement | null>(null);
+const cellButtons = new Map<string, HTMLButtonElement>();
+function setCellButton(
+  id: string,
+  el: Element | ComponentPublicInstance | null,
+) {
+  if (el instanceof HTMLButtonElement) cellButtons.set(id, el);
+  else cellButtons.delete(id);
+}
 
 function questionText(id: string) {
   const cell = props.model.cellById(id);
@@ -85,6 +107,45 @@ function mark(id: string) {
   const pick = props.answers[id];
   if (!props.model.required.includes(id) || pick === undefined) return "";
   return props.model.isCorrect(id, pick) ? "你猜对" : "你猜错";
+}
+function cellOutcome(rowId: string, columnId: string) {
+  return props.model.outcomeOf(
+    props.model.cellById(matrixCellId(rowId, columnId)),
+  );
+}
+function cellLabel(row: MatrixRow, column: MatrixColumn) {
+  const id = matrixCellId(row.id, column.id);
+  const outcome = cellOutcome(row.id, column.id).label;
+  const result = mark(id);
+  return result
+    ? `${row.label} 对 ${column.label}：${outcome}（${result}）`
+    : `${row.label} 对 ${column.label}：${outcome}`;
+}
+async function focusEvidence() {
+  await nextTick();
+  detailRef.value?.scrollIntoView({ block: "nearest" });
+  detailRef.value?.focus();
+}
+function returnToCell() {
+  const id = selected.value;
+  if (!id) return;
+  const button = cellButtons.get(id);
+  button?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  button?.focus();
+}
+async function closeDetail() {
+  const id = selected.value;
+  if (!id) return;
+  selected.value = null;
+  await nextTick();
+  const button = cellButtons.get(id);
+  button?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  button?.focus();
+}
+function onDetailEscape(event: KeyboardEvent) {
+  if (event.defaultPrevented) return;
+  event.preventDefault();
+  void closeDetail();
 }
 const detail = computed(() => {
   if (!selected.value) return undefined;
@@ -132,6 +193,7 @@ const detail = computed(() => {
         </label>
       </fieldset>
       <button
+        type="button"
         class="button button--primary"
         :disabled="answered(id) || current(id) === null"
         @click="submit(id)"
@@ -154,7 +216,7 @@ const detail = computed(() => {
             ><slot name="source" :id="source">[{{ source }}]</slot></template
           >
         </MatrixCellEvidence>
-        <button class="button button--quiet" @click="again(id)">
+        <button type="button" class="button button--quiet" @click="again(id)">
           重新判断
         </button>
       </div>
@@ -168,7 +230,21 @@ const detail = computed(() => {
         }}{{ index < counts.length - 1 ? "，" : "。" }}</template
       >点格子看原文。
     </p>
-    <div class="table-scroll">
+    <div v-if="detail" class="matrix-status" role="status">
+      <span
+        >已选：<strong
+          >{{ detail.row.label }} × {{ detail.column.label }}</strong
+        ></span
+      >
+      <a
+        :href="`#${evidenceId}`"
+        class="jump-link"
+        @click.prevent="focusEvidence"
+      >
+        跳至证据
+      </a>
+    </div>
+    <div class="table-scroll matrix-scroll">
       <table class="matrix">
         <caption>
           {{
@@ -188,20 +264,25 @@ const detail = computed(() => {
             <th scope="row">{{ row.label }}</th>
             <td v-for="column in model.columns" :key="column.id">
               <button
+                :ref="
+                  (el) => setCellButton(matrixCellId(row.id, column.id), el)
+                "
+                type="button"
                 class="cell"
                 :class="[
-                  `tone-${model.outcomeOf(model.cellById(matrixCellId(row.id, column.id))).tone}`,
+                  `tone-${cellOutcome(row.id, column.id).tone}`,
                   { chosen: selected === matrixCellId(row.id, column.id) },
                 ]"
-                :aria-label="`${row.label} 对 ${column.label}：${model.outcomeOf(model.cellById(matrixCellId(row.id, column.id))).label}`"
+                :aria-label="cellLabel(row, column)"
                 :aria-pressed="selected === matrixCellId(row.id, column.id)"
+                :aria-controls="
+                  selected === matrixCellId(row.id, column.id)
+                    ? evidenceId
+                    : undefined
+                "
                 @click="selected = matrixCellId(row.id, column.id)"
               >
-                {{
-                  model.outcomeOf(
-                    model.cellById(matrixCellId(row.id, column.id)),
-                  ).label
-                }}
+                {{ cellOutcome(row.id, column.id).label }}
                 <small v-if="mark(matrixCellId(row.id, column.id))">{{
                   mark(matrixCellId(row.id, column.id))
                 }}</small>
@@ -211,8 +292,34 @@ const detail = computed(() => {
         </tbody>
       </table>
     </div>
-    <section v-if="detail" class="detail" aria-label="所选格子的证据">
-      <h4>{{ detail.row.label }} × {{ detail.column.label }}</h4>
+    <section
+      v-if="detail"
+      :id="evidenceId"
+      ref="detailRef"
+      class="detail"
+      tabindex="-1"
+      aria-label="所选格子的证据"
+      @keydown.esc="onDetailEscape"
+    >
+      <div class="detail-head">
+        <h4>{{ detail.row.label }} × {{ detail.column.label }}</h4>
+        <div class="detail-actions">
+          <button
+            type="button"
+            class="button button--quiet detail-action"
+            @click="returnToCell"
+          >
+            返回当前格
+          </button>
+          <button
+            type="button"
+            class="button button--quiet detail-action"
+            @click="closeDetail"
+          >
+            关闭证据
+          </button>
+        </div>
+      </div>
       <p v-if="detail.column.full" class="caption">{{ detail.column.full }}</p>
       <MoleculeView
         v-if="detail.row.smiles"
@@ -258,9 +365,53 @@ fieldset {
   gap: var(--space-2);
   margin-right: var(--space-5);
 }
-table.matrix {
+.matrix-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-3);
+  margin-block: var(--space-2);
   font-family: var(--font-sans);
   font-size: var(--text-sm);
+  color: var(--ink-soft);
+}
+.matrix-status strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+.jump-link {
+  font-weight: 500;
+}
+.matrix-scroll {
+  position: relative;
+  isolation: isolate;
+}
+table.matrix {
+  border-collapse: separate;
+  border-spacing: 0;
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+}
+table.matrix tbody tr + tr th[scope="row"] {
+  border-top: 1px solid var(--rule);
+}
+@media (max-width: 640px) {
+  table.matrix thead th:first-child,
+  table.matrix tbody th[scope="row"] {
+    position: sticky;
+    left: 0;
+    z-index: 2;
+    background: var(--paper);
+    box-shadow: 1px 0 0 var(--rule);
+  }
+  table.matrix thead th:first-child {
+    z-index: 3;
+  }
+  table.matrix tbody th[scope="row"] {
+    min-width: 5.5em;
+    max-width: 8.5em;
+    white-space: normal;
+  }
 }
 .cell {
   width: 100%;
@@ -303,5 +454,26 @@ table.matrix {
   padding: var(--space-4);
   border: 1px solid var(--rule-strong);
   border-radius: var(--radius);
+}
+.detail:focus:not(:focus-visible) {
+  outline: none;
+}
+.detail-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+}
+.detail-head h4 {
+  margin: 0;
+}
+.detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+.detail-action {
+  padding: 0 var(--space-3);
 }
 </style>

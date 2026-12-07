@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, nextTick, ref, useId } from "vue";
 import MoleculeView from "../MoleculeView.vue";
 import DataScatter from "./DataScatter.vue";
 import {
@@ -53,6 +53,13 @@ const yKey = ref(
 );
 const use = ref<Reading>(alternates?.plot ?? "listed");
 const selected = ref<string | null>(null);
+const detailId = `${useId()}-detail`;
+const detailRef = ref<HTMLElement | null>(null);
+async function focusDetail() {
+  await nextTick();
+  detailRef.value?.scrollIntoView({ block: "nearest" });
+  detailRef.value?.focus();
+}
 
 const inGroup = computed(() =>
   groupFilter.value === "all"
@@ -152,7 +159,7 @@ function alternateLine(row: DataRow, column: DataColumn) {
         <thead>
           <tr>
             <th :aria-sort="ariaSort('label')">
-              <button class="sort" @click="sortBy('label')">
+              <button type="button" class="sort" @click="sortBy('label')">
                 {{ idLabel }}
               </button>
             </th>
@@ -161,7 +168,7 @@ function alternateLine(row: DataRow, column: DataColumn) {
               :key="column.key"
               :aria-sort="ariaSort(column.key)"
             >
-              <button class="sort" @click="sortBy(column.key)">
+              <button type="button" class="sort" @click="sortBy(column.key)">
                 {{ header(column) }}
               </button>
             </th>
@@ -174,7 +181,13 @@ function alternateLine(row: DataRow, column: DataColumn) {
             :class="{ chosen: selected === row.id }"
           >
             <th scope="row">
-              <button class="pick" @click="selected = row.id">
+              <button
+                type="button"
+                class="pick"
+                :aria-pressed="selected === row.id"
+                :aria-controls="selected === row.id ? detailId : undefined"
+                @click="selected = row.id"
+              >
                 {{ row.label }}
               </button>
             </th>
@@ -194,6 +207,16 @@ function alternateLine(row: DataRow, column: DataColumn) {
         </tbody>
       </table>
     </div>
+    <p v-if="chosen" class="selection-bar" role="status">
+      已选：<strong>{{ chosen.name }}</strong>
+      <a
+        :href="`#${detailId}`"
+        class="selection-jump"
+        @click.prevent="focusDetail"
+      >
+        查看下方详情
+      </a>
+    </p>
 
     <h3>两列对照</h3>
     <div class="controls">
@@ -232,11 +255,19 @@ function alternateLine(row: DataRow, column: DataColumn) {
       :noun="noun"
       :selected="selected"
       :highlight="inGroup.map((row) => row.id)"
+      :detail-id="detailId"
       @select="selected = $event"
     />
     <slot name="after-plot" :x="xKey" :y="yKey" :use="use" />
 
-    <section v-if="chosen" class="detail" :aria-label="`所选${noun}`">
+    <section
+      v-if="chosen"
+      :id="detailId"
+      ref="detailRef"
+      class="detail"
+      tabindex="-1"
+      :aria-label="`所选${noun}`"
+    >
       <h4>{{ chosen.name }}</h4>
       <MoleculeView
         v-if="chosen.smiles"
@@ -313,6 +344,11 @@ table {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
+.pick[aria-pressed="true"] {
+  color: var(--evidence);
+  font-weight: 600;
+  text-decoration-thickness: 2px;
+}
 th[scope="row"] {
   white-space: nowrap;
 }
@@ -331,11 +367,34 @@ dd .main {
 tr.chosen {
   background: var(--evidence-soft);
 }
+tr.chosen th[scope="row"] {
+  box-shadow: inset 3px 0 0 var(--evidence);
+}
+.selection-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  color: var(--ink-soft);
+}
+.selection-bar strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+.selection-jump {
+  font-weight: 500;
+}
 .detail {
   margin-block: var(--space-5);
   padding: var(--space-4);
   border: 1px solid var(--rule-strong);
   border-radius: var(--radius);
+}
+.detail:focus:not(:focus-visible) {
+  outline: none;
 }
 dl {
   display: grid;

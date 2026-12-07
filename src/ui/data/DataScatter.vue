@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import {
   axisDomain,
   axisPosition,
@@ -30,8 +30,11 @@ const props = defineProps<{
   selected: string | null;
   /** Rows drawn at full strength; the others are dimmed. */
   highlight: readonly string[];
+  /** Id of the detail panel controlled by the selected point. */
+  detailId?: string;
 }>();
 const emit = defineEmits<{ select: [id: string] }>();
+const svgRef = ref<SVGSVGElement | null>(null);
 
 const width = 560;
 const height = 380;
@@ -50,19 +53,33 @@ const top = (value: number) =>
 
 const points = computed(() => {
   const byId = new Map(props.rows.map((row) => [row.id, row]));
-  return scatterPoints(props.rows, props.x, props.y, props.use).map((p) => ({
-    ...p,
-    cx: left(p.x),
-    cy: top(p.y),
-    bound: p.xOp !== "=" || p.yOp !== "=",
-    down: p.xOp === "<" || p.yOp === "<",
-    otherAt: p.other && { cx: left(p.other.x), cy: top(p.other.y) },
-    label: `${byId.get(p.id)?.name}${
-      p.flagged && props.alternates
-        ? `（${props.alternates.source}写法不同）`
-        : ""
-    }：${props.x.label} ${p.xText}，${props.y.label} ${p.yText}`,
-  }));
+  const positioned = scatterPoints(props.rows, props.x, props.y, props.use).map(
+    (p) => ({
+      ...p,
+      cx: left(p.x),
+      cy: top(p.y),
+      bound: p.xOp !== "=" || p.yOp !== "=",
+      down: p.xOp === "<" || p.yOp === "<",
+      otherAt: p.other && { cx: left(p.other.x), cy: top(p.other.y) },
+      label: `${byId.get(p.id)?.name}${
+        p.flagged && props.alternates
+          ? `（${props.alternates.source}写法不同）`
+          : ""
+      }：${props.x.label} ${p.xText}，${props.y.label} ${p.yText}`,
+    }),
+  );
+  return positioned.map((p) => {
+    let nearest = Infinity;
+    for (const other of positioned) {
+      if (other.id === p.id) continue;
+      const dist = Math.hypot(other.cx - p.cx, other.cy - p.cy);
+      if (dist < nearest) nearest = dist;
+    }
+    return {
+      ...p,
+      hitR: Math.max(8, Math.min(20, nearest - 6)),
+    };
+  });
 });
 const missing = computed(() => props.rows.length - points.value.length);
 function axisTitle(column: DataColumn) {
@@ -75,10 +92,46 @@ function triangle(p: { cx: number; cy: number; down: boolean }) {
     ? `${p.cx},${p.cy + 7} ${p.cx - 6.5},${p.cy - 5} ${p.cx + 6.5},${p.cy - 5}`
     : `${p.cx},${p.cy - 7} ${p.cx - 6.5},${p.cy + 5} ${p.cx + 6.5},${p.cy + 5}`;
 }
+function onPointClick(id: string, event: MouseEvent) {
+  if (event.detail === 0) {
+    emit("select", id);
+    return;
+  }
+  const ctm = svgRef.value?.getScreenCTM();
+  if (!ctm || !points.value.length) {
+    emit("select", id);
+    return;
+  }
+  const cursor = new DOMPoint(event.clientX, event.clientY).matrixTransform(
+    ctm.inverse(),
+  );
+  const highlighted = new Set(props.highlight);
+  let bestId = id;
+  let bestDist = Infinity;
+  let bestHighlighted = false;
+  for (const p of points.value) {
+    const dx = p.cx - cursor.x;
+    const dy = p.cy - cursor.y;
+    const dist = dx * dx + dy * dy;
+    const isHighlighted = highlighted.has(p.id);
+    if (
+      dist < bestDist - 1e-6 ||
+      (Math.abs(dist - bestDist) <= 1e-6 &&
+        ((isHighlighted && !bestHighlighted) ||
+          (isHighlighted === bestHighlighted && p.id === id)))
+    ) {
+      bestDist = dist;
+      bestId = p.id;
+      bestHighlighted = isHighlighted;
+    }
+  }
+  emit("select", bestId);
+}
 </script>
 <template>
   <figure>
     <svg
+      ref="svgRef"
       :viewBox="`0 0 ${width} ${height}`"
       role="group"
       :aria-label="`散点图：横轴 ${x.label}，纵轴 ${y.label}`"
@@ -132,6 +185,17 @@ function triangle(p: { cx: number; cy: number; down: boolean }) {
           <circle :cx="p.otherAt.cx" :cy="p.otherAt.cy" r="3.5" />
         </template>
       </g>
+      <g class="hit-layer" aria-hidden="true">
+        <circle
+          v-for="p in points"
+          :key="`hit${p.id}`"
+          class="hit-halo"
+          :cx="p.cx"
+          :cy="p.cy"
+          r="20"
+          @click="onPointClick(p.id, $event)"
+        />
+      </g>
       <g
         v-for="p in points"
         :key="p.id"
@@ -139,14 +203,16 @@ function triangle(p: { cx: number; cy: number; down: boolean }) {
         tabindex="0"
         :aria-label="p.label"
         :aria-pressed="selected === p.id"
+        :aria-controls="selected === p.id && detailId ? detailId : undefined"
         :class="{
           dim: !highlight.includes(p.id),
           chosen: selected === p.id,
         }"
-        @click="emit('select', p.id)"
+        @click="onPointClick(p.id, $event)"
         @keydown.enter.prevent="emit('select', p.id)"
         @keydown.space.prevent="emit('select', p.id)"
       >
+        <circle class="hit" :cx="p.cx" :cy="p.cy" :r="p.hitR" />
         <circle v-if="p.flagged" class="ring" :cx="p.cx" :cy="p.cy" r="10" />
         <polygon v-if="p.bound" class="mark open" :points="triangle(p)" />
         <circle v-else class="mark" :cx="p.cx" :cy="p.cy" r="5.5" />
@@ -181,9 +247,29 @@ svg {
 .axis-title {
   fill: var(--ink-muted);
 }
+.grid,
+.axis-title,
+.alt,
+.ring {
+  pointer-events: none;
+}
 g[role="button"] {
   cursor: pointer;
   outline: none;
+  touch-action: manipulation;
+}
+.hit,
+.hit-halo {
+  fill: transparent;
+  stroke: none;
+  pointer-events: all;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+@media (max-width: 640px), (pointer: coarse) {
+  .hit-halo {
+    r: 35px;
+  }
 }
 .mark {
   fill: var(--accent);
