@@ -183,7 +183,8 @@ export function sourceText(cell: DataValue, column: DataColumn) {
 /** The cell as a plotting number in the column's unit; `op` is the bound, "=" for an exact value. */
 export function plotValue(cell: DataValue | undefined, column: DataColumn) {
   if (!cell) return undefined;
-  return { value: cell.value * 10 ** column.shift, op: cell.op };
+  const value = cell.value * 10 ** column.shift;
+  return Number.isFinite(value) ? { value, op: cell.op } : undefined;
 }
 
 export function columnOf(table: DataTable, key: string): DataColumn {
@@ -193,6 +194,7 @@ export function columnOf(table: DataTable, key: string): DataColumn {
 }
 
 export function defineDataTable(input: DataTableInput): DataTable {
+  if (!input.columns.length) throw new Error("Table needs at least one column");
   const columns: DataColumn[] = input.columns.map((column) => {
     const shift = column.shift ?? 0;
     if (!Number.isInteger(shift) || shift < 0)

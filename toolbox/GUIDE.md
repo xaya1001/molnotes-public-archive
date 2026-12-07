@@ -98,6 +98,7 @@
 - `UiDialog`：`v-model:open` 控制的模态弹窗，接收 `title`，提供关闭按钮、Esc 与点击遮罩关闭，关闭后焦点回到打开它的控件。
 - `UiFigure` 与 `ImageViewer`：`UiFigure` 接收 `src`、准确的 `alt` 和可见的 `caption`，点击后以 `ImageViewer` 放大；查看器支持适应窗口、原始尺寸、缩放、拖动和加载失败提示。只需查看器时直接使用 `ImageViewer` 并传入 `src`、`alt`、`title`。
 - `Formula` 与 `LineChart`：KaTeX 公式和 ECharts 折线图（`points` 单线，或 `series: [{ name, points, scatter? }]` 多线加散点读数与图例；`xDomain` / `yDomain` 固定范围），颜色与字体取自设计令牌。
+  未指定固定范围的轴包含该方向的负值，全为非负值时从零起画。
 - `showToast(message)`：在外壳底部显示简短确认；`downloadFile(content, name, type)` 让读者保存生成的文本文件，例如导出的记录或 CSV。
 - `catalogSite(slug)` 与 `sites`：读取各专题 `site.json` 的信息（含分组 `group`），按 `order` 再按 slug 排序。
 - `SiteBar`：全站顶栏，`current` 标出所在栏目（笔记、练习、案例、术语、复习），右侧打开全站搜索；`TopicShell` 的 `section` 把它传给顶栏。
@@ -131,7 +132,10 @@
 完整的表格与矩阵样本见 `tests/fixtures/content/sites/instruments/content.json` 的「测量与预测」。
 
 - `defineDataTable(input)` 与 `DataScatterExplorer`：来源印出的数值表，可排序、按组筛选、任选两列画散点，点一行用 `MoleculeView` 显示结构。`input` 有 `columns`（`key`、`label`、`unit` 显示单位、`sourceUnit` 来源单位、`shift` 小数点移位数、`scale` 为 `log` 或 `linear`、线性轴可给 `domain`）、可选的 `groups`（`label` 与 `items: [{ id, label, where? }]`，此时每行必须有 `group`）、可选的 `alternates`（见下）和 `rows`（`id`、第一列文字 `label`、详情与散点里的全名 `name`、`smiles?`、`group?`、`notes?`、`values: { 列key: { raw, sd?, alternate? } }`）。组件的 props：`table`、`title`、`label`（区域名）、`noun`（行的称呼，默认“行”）、`idLabel`（第一列表头）、`missing`（缺测格的文字，默认“未测”）、`defaultX` / `defaultY`；插槽 `default`（表上说明）、`after-plot`（属性 `x`、`y`、`use`，放专题自己的读数，例如相关系数）、`detail-caption`（属性 `row`）、`footer`。
+  - 表格至少有一列。
+    `data-table` 块的 `defaultX` 和 `defaultY` 如有设置，必须使用表中已有的列键，两轴可以使用同一列。
   - 数值约定：`raw` 是来源印出的文字，解析为 `{ raw, op, value }`，`op` 为 `=`、`>` 或 `<`。界限值按界限处理：表里带符号显示，散点画空心三角（`>` 朝上、`<` 朝下）画在界线上，排序时排在同值的确切值之后（`<` 之前），统计只取 `op` 为 `=` 的值。缺测的格子没有这个 key，表里显示 `missing`，不进散点，更不补成 0；对数轴不画 0 与负值，线性轴可以画负值。`shift` 把来源单位换成显示单位，移动的是文字里的小数点，不做乘法。
+    换算结果超出有限数值范围时，表格保留读数文本，散点和轴域计算跳过该值。
   - 备选值：同一个格子另一处来源印了不同的值时，写在 `alternate: { raw, unit?, where, note? }`，`unit` 是该列的 `unit` 或 `sourceUnit`；`alternates` 给出表里的来源简称与单选项文字。表中并排显示，标出 `where`；散点用 `alternates.plot` 指定的那一种（`listed` 为列出的值，`alternate` 为备选值），读者可切换，用到备选值的点画虚线圈并用细线连到另一种写法的落点。约定：来源的表与已发表的主文不一致时，散点默认取已发表的主文值（`plot: "alternate"`），两个值都留在页面上，不替读者选一边。
   - 留在专题内：相关系数、倍数、哪些行“写法一致”这类统计与结论，用 `after-plot` 插槽接入；列的含义、单位换算以外的领域规则也由专题的 `columns` 与文案决定。
 - `defineMatrix(input)` 与 `PredictionMatrix`：行是实验或化合物，列是候选，每格一个结论，带体系、图号表号与页码、原文引文。`input` 有 `rows`（`id`、`label`、`smiles?`）、`columns`（`id`、`label`、`full?`）、`outcomes`（`id`、`label`、`tone`、`choiceLabel?`、`summary?`；`tone` 取 `success`、`accent`、`danger`、`evidence`、`untested`，决定格子的底色）、`choices`（读者可选的 outcome `id`，按单选项顺序）、`required`（必答格 `行:列`）和 `cells`（`row`、`column`、`outcome`、`scope?`、`system?`、`evidence: [{ source, locator, quote? }]`、`caveat?`、`gap?`）。校验：每个行列交点恰好一格；`untested` 的格子必须写 `gap`，已测的格子至少一条 `evidence`；必答格的结论必须在 `choices` 里，而 `choices` 没有 `untested` 的选项（如“原文没测”）时，未测格子不能出题。未测永远显示为未测，不会被当成“否”。

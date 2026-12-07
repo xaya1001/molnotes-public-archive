@@ -374,6 +374,30 @@ for (const viewport of viewports) {
   });
 }
 
+test("published curves show signed coordinates on both automatic axes", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/sites/instruments/diagrams");
+  const chart = page.getByRole("img", { name: "变化量 随 位移 变化的曲线" });
+  for (const viewport of viewports) {
+    await page.setViewportSize(viewport);
+    await chart.scrollIntoViewIfNeeded();
+    const svg = chart.locator("svg");
+    await expect(svg.getByText("-4", { exact: true })).toBeVisible();
+    await expect(svg.getByText("-20", { exact: true })).toBeVisible();
+    await expect(
+      svg.locator('path[fill="none"][stroke-width="2"]'),
+    ).toBeVisible();
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(viewport.width);
+    await captureEvidence(
+      chart,
+      testInfo.outputPath(`signed-${viewport.width}.png`),
+    );
+  }
+});
+
 const scatterPoints = (chart: Locator) =>
   chart.locator("svg path").evaluateAll((paths) =>
     paths.flatMap((path) => {
