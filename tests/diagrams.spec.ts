@@ -285,3 +285,210 @@ test("sample diagrams fit the preview at desktop and phone widths", async ({
     }
   }
 });
+
+test("stepped flows link steps bidirectionally, zoom in UiDialog, and stay overflow-free on desktop and phones", async ({
+  page,
+  previewURL,
+}) => {
+  const stepped = {
+    over: "从入样到留样决策的典型路径",
+    nodes: [
+      { id: "start", text: "样品入库", kind: "end" },
+      { id: "prep", text: "前处理与分组" },
+      { id: "screen", text: "初筛测定" },
+      { id: "blank", text: "基线核对", kind: "note", tone: "muted" },
+      { id: "ask", text: "信号稳定？", kind: "ask" },
+      { id: "keep", text: "进入下一轮", kind: "end", tone: "accent" },
+      { id: "drop", text: "记录并终止", tone: "muted" },
+    ],
+    edges: [
+      "start > prep > screen",
+      { from: "prep", to: "blank", side: true },
+      "screen > ask",
+      { from: "ask", to: "keep", text: "是" },
+      { from: "ask", to: "drop", text: "否" },
+    ],
+    steps: [
+      {
+        at: "prep",
+        title: "样品前处理",
+        text: "按统一浓度稀释并分成平行组。",
+      },
+      {
+        at: "prep > screen",
+        title: "进样与读数",
+        text: "完成平衡后送入检测通道。",
+      },
+      {
+        at: "screen > ask",
+        title: "噪声拦截",
+        text: "背景漂移超限时阻断进入判定。",
+        block: "漂移拦截",
+      },
+      {
+        at: "keep",
+        title: "留样复测",
+        text: "通过样品转入下一轮复测。",
+      },
+    ],
+    note: "中性测试样本",
+  };
+  const diagrams = [
+    {
+      where: "stepped",
+      kind: "flow",
+      value: stepped,
+      caption: "中性样品筛选流程",
+    },
+  ] as const;
+  await page.addInitScript((figures) => {
+    window.__previewFigures = [...figures];
+  }, diagrams);
+
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await page.goto(previewURL);
+  await page.waitForFunction(() => window.__previewResult);
+  expect(await page.evaluate(() => window.__previewResult)).toEqual([
+    { where: "stepped", warnings: [] },
+  ]);
+
+  const figure = page.locator('[data-preview="0"] figure.flow');
+  const stepTriggers = figure.locator(".step-description-trigger");
+  await expect(stepTriggers).toHaveCount(4);
+
+  // Clicking a step description highlights its target node and dims non-active elements.
+  await stepTriggers.nth(0).click();
+  await expect(stepTriggers.nth(0)).toHaveAttribute("aria-pressed", "true");
+  await expect(figure.locator(".step-description").nth(0)).toHaveClass(
+    /step-description--active/,
+  );
+  await expect(figure.locator(".step-description").nth(1)).toHaveClass(
+    /step-description--dimmed/,
+  );
+  await expect(figure.locator('.flow-node[data-node="1"]')).toHaveClass(
+    /flow-node--active/,
+  );
+  await expect(figure.locator('.flow-node[data-node="0"]')).toHaveClass(
+    /flow-node--dimmed/,
+  );
+  await expect(figure.locator('.flow-step-number[data-step="0"]')).toHaveClass(
+    /flow-step-number--active/,
+  );
+
+  // Clicking the active step description again clears the selection.
+  await stepTriggers.nth(0).click();
+  await expect(stepTriggers.nth(0)).toHaveAttribute("aria-pressed", "false");
+  await expect(figure.locator(".flow-node--active")).toHaveCount(0);
+  await expect(figure.locator(".flow-node--dimmed")).toHaveCount(0);
+
+  // Keyboard activation highlights an edge step, supports diagram round-trip, and clears on Escape.
+  await stepTriggers.nth(1).focus();
+  await page.keyboard.press("Enter");
+  await expect(stepTriggers.nth(1)).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    figure.locator('.flow-edge-group[data-edge-line="1"]'),
+  ).toHaveClass(/flow-edge-group--active/);
+  await expect(figure.locator('.flow-step-number[data-step="1"]')).toHaveClass(
+    /flow-step-number--active/,
+  );
+
+  const locateButton = figure.getByRole("button", {
+    name: "定位步骤 2 到图内",
+  });
+  await locateButton.focus();
+  await page.keyboard.press("Enter");
+  await expect(
+    figure.locator('.flow-step-number[data-step="1"]'),
+  ).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(stepTriggers.nth(1)).toBeFocused();
+  await expect(stepTriggers.nth(1)).toHaveAttribute("aria-pressed", "true");
+
+  await page.keyboard.press("Escape");
+  await expect(stepTriggers.nth(1)).toHaveAttribute("aria-pressed", "false");
+  await expect(figure.locator(".flow-edge-group--active")).toHaveCount(0);
+
+  // Reverse sync: focusing a stepped node and clicking a blocked edge marker highlight their descriptions.
+  const prepNode = figure.locator('.flow-node[data-node="1"]');
+  await prepNode.focus();
+  await expect(stepTriggers.nth(0)).toHaveAttribute("aria-pressed", "true");
+  await expect(prepNode).toHaveClass(/flow-node--active/);
+
+  const blockedMarker = figure.locator('.flow-step-number[data-step="2"]');
+  await blockedMarker.click();
+  await expect(stepTriggers.nth(2)).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    figure.locator('.flow-edge-group[data-edge-line="3"]'),
+  ).toHaveClass(/flow-edge-group--blocked/);
+  await figure.getByRole("button", { name: "回到步骤 3 说明" }).click();
+  await expect(stepTriggers.nth(2)).toBeFocused();
+
+  // Zoom opens the same structured flow in UiDialog, preserves active step, and restores focus on Escape.
+  const zoomButton = figure.getByRole("button", {
+    name: "放大查看：中性样品筛选流程",
+  });
+  await zoomButton.focus();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "中性样品筛选流程" });
+  await expect(dialog).toBeVisible();
+  const dialogFlow = dialog.locator("figure.flow");
+  await expect(
+    dialogFlow.locator(".step-description-trigger").nth(2),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    dialogFlow.locator('.flow-edge-group[data-edge-line="3"]'),
+  ).toHaveClass(/flow-edge-group--blocked/);
+
+  // Interactive selection continues working inside the dialog.
+  await dialogFlow.locator(".step-description-trigger").nth(3).click();
+  await expect(dialogFlow.locator('.flow-node[data-node="5"]')).toHaveClass(
+    /flow-node--active/,
+  );
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  ).toBe(true);
+
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(zoomButton).toBeFocused();
+
+  // Phone 390px keeps outline order, numbered descriptions below, and zero horizontal overflow.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(previewURL);
+  await page.waitForFunction(() => window.__previewResult);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  ).toBe(true);
+  await expect(figure).toHaveClass(/flow--outline/);
+  const canvasBox = await figure.locator(".flow-canvas").boundingBox();
+  const listBox = await figure.locator(".step-descriptions").boundingBox();
+  expect(listBox!.y).toBeGreaterThan(canvasBox!.y + canvasBox!.height - 1);
+  const stepNumbers = await figure
+    .locator(".step-descriptions .step-number")
+    .allTextContents();
+  expect(stepNumbers.map((text) => text.trim())).toEqual(["1", "2", "3", "4"]);
+
+  const mobileStepTriggers = figure.locator(".step-description-trigger");
+  await mobileStepTriggers.nth(0).click();
+  await expect(figure.locator('.flow-node[data-node="1"]')).toHaveClass(
+    /flow-node--active/,
+  );
+  const mobileZoom = figure.getByRole("button", {
+    name: "放大查看：中性样品筛选流程",
+  });
+  await mobileZoom.click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator("figure.flow")).toHaveClass(/flow--down/);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  ).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(mobileZoom).toBeFocused();
+});
