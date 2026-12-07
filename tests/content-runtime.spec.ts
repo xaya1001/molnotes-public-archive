@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import {
   captureEvidence,
   test,
@@ -894,4 +895,139 @@ test("labs announce presets, reset and committed dl-only edits without spamming 
   });
   await expect(drugStatus).toContainText("已更新读数");
   await expect(drugStatus).toContainText("6.0");
+});
+
+test("line charts render null y gaps with disconnected paths, missing labels, and export SVG and CSV", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+
+  await page.route("**/api/topics/instruments", async (route) => {
+    const response = await route.fetch();
+    const topic = await response.json();
+    const diagrams = topic.content.chapters.find(
+      (chapter: { id: string }) => chapter.id === "diagrams",
+    );
+    const chartBlock = diagrams.blocks.find(
+      (block: { type: string }) => block.type === "chart",
+    );
+    chartBlock.caption = "缺测断线曲线样本";
+    chartBlock.xLabel = "时间 (h)";
+    chartBlock.yLabel = "读数 (nM)";
+    chartBlock.points = [
+      { x: 0, y: 12 },
+      { x: 2, y: 24 },
+      { x: 4, y: null },
+      { x: 6, y: 18 },
+      { x: 8, y: 30 },
+    ];
+    await route.fulfill({ response, json: topic });
+  });
+
+  await page.setViewportSize(desktop);
+  await page.goto("/sites/instruments/diagrams");
+  const figure = page
+    .locator("figure.figure-card")
+    .filter({ hasText: "缺测断线曲线样本" });
+  const chart = figure.locator(".line-chart");
+  await chart.scrollIntoViewIfNeeded();
+
+  // Disconnected path for y: null (multiple M segments in the line path, not connected through zero).
+  await expect
+    .poll(async () => {
+      const paths = await chart
+        .locator('svg path[fill="none"][stroke-width="2"]')
+        .evaluateAll((nodes) =>
+          nodes.map((node) => node.getAttribute("d") ?? ""),
+        );
+      return paths.reduce(
+        (count, d) => count + (d.match(/M/g)?.length ?? 0),
+        0,
+      );
+    })
+    .toBeGreaterThanOrEqual(2);
+
+  // Folded data table clearly labels missing points instead of 0.
+  await figure.locator("details.chart-data > summary").click();
+  const gapRow = figure.locator("details.chart-data tbody tr").nth(2);
+  await expect(gapRow.locator("td").nth(0)).toHaveText("4");
+  await expect(gapRow.locator("td").nth(1)).toHaveText("未测 / 缺失");
+
+  // Keyboard point readout announces missing point without errors.
+  await chart.focus();
+  const readout = figure.locator('.chart-readout[aria-live="polite"]');
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await expect(readout).toContainText("第 3/5 点");
+  await expect(readout).toContainText("时间 (h) 4");
+  await expect(readout).toContainText("读数 (nM) 未测 / 缺失");
+
+  // Export SVG preserves light background and font stack.
+  const [svgDownload] = await Promise.all([
+    page.waitForEvent("download"),
+    figure.getByRole("button", { name: "导出 SVG" }).click(),
+  ]);
+  expect(svgDownload.suggestedFilename()).toMatch(/\.svg$/);
+  const svgContent = readFileSync((await svgDownload.path())!, "utf8");
+  expect(svgContent).toContain("<svg");
+  expect(svgContent).toContain('fill="#fffdf9"');
+  expect(svgContent).toContain("font-family=");
+  expect(
+    await page.evaluate(
+      (xml) =>
+        new DOMParser()
+          .parseFromString(xml, "image/svg+xml")
+          .querySelector("parsererror") === null,
+      svgContent,
+    ),
+  ).toBe(true);
+
+  // Export CSV includes axis labels/units, series name, raw numbers, and blank cell for null y.
+  const [csvDownload] = await Promise.all([
+    page.waitForEvent("download"),
+    figure.getByRole("button", { name: "导出 CSV" }).click(),
+  ]);
+  expect(csvDownload.suggestedFilename()).toMatch(/\.csv$/);
+  const csvContent = readFileSync((await csvDownload.path())!, "utf8");
+  const csvLines = csvContent.split("\r\n");
+  expect(csvLines[0]).toBe("序列,时间 (h),读数 (nM)");
+  expect(csvLines[1]).toBe("读数 (nM),0,12");
+  expect(csvLines[3]).toBe("读数 (nM),4,");
+  expect(csvLines[5]).toBe("读数 (nM),8,30");
+
+  // Multi-series legend toggle filters both exported SVG and CSV to visible series only.
+  await page.unroute("**/api/topics/instruments");
+  await page.goto("/sites/instruments/overlays");
+  const overlayFigure = page
+    .getByRole("region", { name: "三体实测叠加", exact: true })
+    .locator("figure.figure-card")
+    .first();
+  const legendButtons = overlayFigure
+    .getByRole("group", { name: "曲线图例" })
+    .getByRole("button");
+  const hiddenSeriesName = (await legendButtons.nth(1).textContent())?.trim()!;
+  await legendButtons.nth(1).click();
+  await expect(legendButtons.nth(1)).toHaveAttribute("aria-pressed", "false");
+
+  const [filteredSvgDownload] = await Promise.all([
+    page.waitForEvent("download"),
+    overlayFigure.getByRole("button", { name: "导出 SVG" }).click(),
+  ]);
+  const filteredSvg = readFileSync((await filteredSvgDownload.path())!, "utf8");
+  expect(filteredSvg).toContain('fill="#fffdf9"');
+  expect(filteredSvg).not.toContain(hiddenSeriesName);
+
+  const [filteredCsvDownload] = await Promise.all([
+    page.waitForEvent("download"),
+    overlayFigure.getByRole("button", { name: "导出 CSV" }).click(),
+  ]);
+  const filteredCsv = readFileSync((await filteredCsvDownload.path())!, "utf8");
+  expect(filteredCsv).not.toContain(hiddenSeriesName);
+
+  await page.setViewportSize(phone);
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+    .toBeLessThanOrEqual(phone.width);
+  expect(errors).toEqual([]);
 });

@@ -105,6 +105,8 @@ export interface TableBlock extends BlockBase {
   note?: string;
   /** The first cell of each row is a row header. */
   rowHeader?: boolean;
+  /** Allow readers to cycle column sorting (default / ascending / descending). */
+  sortable?: boolean;
 }
 export interface SpectrumPeak {
   id: string;
@@ -151,7 +153,7 @@ export interface FigureBlock extends BlockBase {
 }
 export interface ChartBlock extends BlockBase {
   type: "chart";
-  points: DataRef<{ x: number; y: number }[]>;
+  points: DataRef<{ x: number; y: number | null }[]>;
   xLabel: string;
   yLabel: string;
   xDomain?: [number, number];

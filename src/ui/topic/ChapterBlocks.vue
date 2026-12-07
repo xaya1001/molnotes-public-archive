@@ -222,6 +222,7 @@ const toneClass = (tone?: string) =>
       :rows="content.dataOf(block.rows)"
       :note="block.note"
       :row-header="block.rowHeader"
+      :sortable="block.sortable"
     />
     <SpectrumBlock
       v-else-if="block.type === 'spectrum'"
