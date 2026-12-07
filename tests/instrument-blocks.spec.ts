@@ -106,8 +106,24 @@ test("the data explorer sorts, keeps bounds marked and leaves missing cells out 
     .getByLabel("官能团")
     .selectOption({ label: "羰基与羧酸（3）" });
   await expect(rows).toHaveCount(3);
-  await row("丙酮").getByRole("button", { name: "丙酮", exact: true }).click();
+  const acetoneRowButton = row("丙酮").getByRole("button", {
+    name: "丙酮",
+    exact: true,
+  });
+  const aceticRowButton = row("乙酸").getByRole("button", {
+    name: "乙酸",
+    exact: true,
+  });
+  await expect(acetoneRowButton).toHaveAttribute("aria-pressed", "false");
+  await acetoneRowButton.click();
   const detail = explorer.getByRole("region", { name: "所选样品" });
+  const detailId = await detail.getAttribute("id");
+  expect(detailId).toBeTruthy();
+  await expect(acetoneRowButton).toHaveAttribute("aria-pressed", "true");
+  await expect(acetoneRowButton).toHaveAttribute("aria-controls", detailId!);
+  await expect(aceticRowButton).toHaveAttribute("aria-pressed", "false");
+  await expect(acetone).toHaveAttribute("aria-pressed", "true");
+  await expect(acetone).toHaveAttribute("aria-controls", detailId!);
   await expect(detail.getByRole("heading", { name: "丙酮" })).toBeVisible();
   await expect(detail).toContainText("第二张表 演示表 B，原写 110 nM");
   await expect(detail).toContainText("第一张表写 1.1 µM，第二张表写 110 nM");
@@ -115,12 +131,59 @@ test("the data explorer sorts, keeps bounds marked and leaves missing cells out 
   await expect(detail.getByRole("img", { name: "丙酮二维结构" })).toBeVisible({
     timeout: 15_000,
   });
+  await explorer.getByRole("link", { name: "查看下方详情" }).click();
+  await expect(detail).toBeFocused();
+
+  await explorer.getByLabel("官能团").selectOption("all");
+  await explorer.getByRole("combobox", { name: "纵轴" }).selectOption("delta");
   await page.setViewportSize({ width: 390, height: 844 });
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= window.innerWidth,
     ),
   ).toBe(true);
+
+  const svg = explorer.getByRole("group", { name: /^散点图：/ });
+  await svg.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  const benzenePoint = explorer.getByRole("button", { name: /^苯（/ });
+  const benzeneMarkBox = (await benzenePoint.locator(".mark").boundingBox())!;
+  const haloBoxes = await svg.locator(".hit-halo").evaluateAll((els) =>
+    els.map((el) => {
+      const rect = el.getBoundingClientRect();
+      return { width: rect.width, height: rect.height };
+    }),
+  );
+  expect(benzeneMarkBox.width).toBeLessThan(14);
+  for (const box of haloBoxes) {
+    expect(box.width).toBeGreaterThanOrEqual(40);
+    expect(box.height).toBeGreaterThanOrEqual(40);
+  }
+  // Tapping outside the visual dot but inside the expanded hit halo selects the point.
+  await page.mouse.click(
+    benzeneMarkBox.x + benzeneMarkBox.width / 2 + 14,
+    benzeneMarkBox.y + benzeneMarkBox.height / 2,
+  );
+  await expect(benzenePoint).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    row("苯").getByRole("button", { name: "苯", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(detail.getByRole("heading", { name: "苯" })).toBeVisible();
+
+  // Between dense neighbors (ethanol & propanol), tapping picks the nearest point.
+  const ethanolPoint = explorer.getByRole("button", { name: /^乙醇：/ });
+  const propanolPoint = explorer.getByRole("button", { name: /^丙醇：/ });
+  const ethanolBox = (await ethanolPoint.locator(".mark").boundingBox())!;
+  const propanolBox = (await propanolPoint.locator(".mark").boundingBox())!;
+  const ex = ethanolBox.x + ethanolBox.width / 2;
+  const ey = ethanolBox.y + ethanolBox.height / 2;
+  const px = propanolBox.x + propanolBox.width / 2;
+  const py = propanolBox.y + propanolBox.height / 2;
+  await page.mouse.click(ex + (px - ex) * 0.25, ey + (py - ey) * 0.25);
+  await expect(ethanolPoint).toHaveAttribute("aria-pressed", "true");
+  await expect(detail.getByRole("heading", { name: "乙醇" })).toBeVisible();
+  await page.mouse.click(ex + (px - ex) * 0.75, ey + (py - ey) * 0.75);
+  await expect(propanolPoint).toHaveAttribute("aria-pressed", "true");
+  await expect(detail.getByRole("heading", { name: "丙醇" })).toBeVisible();
 });
 
 test("the prediction matrix opens after every required cell and never fills an untested one", async ({
@@ -166,31 +229,95 @@ test("the prediction matrix opens after every required cell and never fills an u
   await expect(grid).toBeVisible();
   await expect(grid.locator("tbody tr")).toHaveCount(3);
   await expect(grid.locator("tbody button")).toHaveCount(9);
-  await expect(
-    grid.getByRole("button", { name: "样品 A 对 试剂 X：变色" }),
-  ).toContainText("你猜对");
-  await expect(
-    grid.getByRole("button", { name: "样品 C 对 试剂 Z：未测" }),
-  ).toContainText("你猜错");
-  await expect(
-    grid.getByRole("button", { name: "样品 C 对 试剂 Z：未测" }),
-  ).not.toContainText("不变");
+  const cellAX = grid.getByRole("button", { name: "样品 A 对 试剂 X：变色" });
+  const cellCZ = grid.getByRole("button", { name: "样品 C 对 试剂 Z：未测" });
+  const cellAZ = grid.getByRole("button", { name: "样品 A 对 试剂 Z：变色" });
+  await expect(cellAX).toContainText("你猜对");
+  await expect(cellAX).toHaveAccessibleName("样品 A 对 试剂 X：变色（你猜对）");
+  await expect(cellCZ).toContainText("你猜错");
+  await expect(cellCZ).toHaveAccessibleName("样品 C 对 试剂 Z：未测（你猜错）");
+  await expect(cellCZ).not.toContainText("不变");
+  await expect(cellAZ).toHaveAccessibleName("样品 A 对 试剂 Z：变色");
   await expect(
     grid.getByRole("button", { name: /^样品 B 对 试剂 Z/ }),
   ).toContainText("仅见于图");
-  await grid.getByRole("button", { name: "样品 C 对 试剂 Z：未测" }).click();
+  await cellCZ.click();
   const detail = grid.getByRole("region", { name: "所选格子的证据" });
+  const evidenceId = await detail.getAttribute("id");
+  expect(evidenceId).toBeTruthy();
+  await expect(cellCZ).toHaveAttribute("aria-pressed", "true");
+  await expect(cellCZ).toHaveAttribute("aria-controls", evidenceId!);
   await expect(detail).toContainText("演示数据里没有做这一组。");
   await expect(detail).not.toContainText("turned blue");
-  await grid.getByRole("button", { name: "样品 A 对 试剂 Z：变色" }).click();
+  await cellAZ.click();
+  await expect(detail).toHaveAttribute("id", evidenceId!);
+  await expect(cellAZ).toHaveAttribute("aria-pressed", "true");
+  await expect(cellAZ).toHaveAttribute("aria-controls", evidenceId!);
+  await expect(cellCZ).toHaveAttribute("aria-pressed", "false");
   await expect(detail).toContainText("只做了一次，没有重复。");
   await expect(detail).toContainText("演示表 1，第 1 页");
+
+  const jumpToEvidence = grid.getByRole("link", { name: "跳至证据" });
+  await expect(jumpToEvidence).toHaveAttribute("href", `#${evidenceId}`);
+  await jumpToEvidence.focus();
+  await page.keyboard.press("Enter");
+  await expect(detail).toBeFocused();
+  await detail.getByRole("button", { name: "返回当前格" }).click();
+  await expect(detail).toBeVisible();
+  await expect(cellAZ).toBeFocused();
+  await jumpToEvidence.focus();
+  await page.keyboard.press("Enter");
+  await expect(detail).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(detail).toHaveCount(0);
+  await expect(cellAZ).toHaveAttribute("aria-pressed", "false");
+  await expect(cellAZ).toBeFocused();
+  await cellAZ.click();
+  await jumpToEvidence.click();
+  await expect(detail).toBeFocused();
+  await detail.getByRole("button", { name: "关闭证据" }).click();
+  await expect(detail).toHaveCount(0);
+  await expect(cellAZ).toBeFocused();
+
   await page.setViewportSize({ width: 390, height: 844 });
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= window.innerWidth,
     ),
   ).toBe(true);
+  const stickyMetrics = await grid
+    .locator(".matrix-scroll")
+    .evaluate((wrap) => {
+      const rowHeader = wrap.querySelector(
+        'tbody th[scope="row"]',
+      ) as HTMLElement;
+      const style = getComputedStyle(rowHeader);
+      // Ensure horizontal scrollability on 390px to verify sticky pinning behavior.
+      const table = wrap.querySelector("table") as HTMLElement;
+      const prevMinWidth = table.style.minWidth;
+      table.style.minWidth = "560px";
+      const beforeLeft = rowHeader.getBoundingClientRect().left;
+      wrap.scrollLeft = 140;
+      const afterLeft = rowHeader.getBoundingClientRect().left;
+      const scrolled = wrap.scrollLeft;
+      wrap.scrollLeft = 0;
+      table.style.minWidth = prevMinWidth;
+      return {
+        position: style.position,
+        left: style.left,
+        backgroundColor: style.backgroundColor,
+        beforeLeft,
+        afterLeft,
+        scrolled,
+      };
+    });
+  expect(stickyMetrics.position).toBe("sticky");
+  expect(stickyMetrics.left).toBe("0px");
+  expect(stickyMetrics.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+  expect(stickyMetrics.scrolled).toBeGreaterThan(0);
+  expect(
+    Math.abs(stickyMetrics.afterLeft - stickyMetrics.beforeLeft),
+  ).toBeLessThanOrEqual(1);
   await page.setViewportSize({ width: 1280, height: 900 });
 
   await expect.poll(savedCells).toEqual({ "a:x": 0, "b:y": 0, "c:z": 1 });
