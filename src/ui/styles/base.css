@@ -670,3 +670,90 @@ input[type="range"] {
     );
   }
 }
+
+.table-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-1);
+  margin-bottom: var(--space-2);
+}
+
+.table-card-action {
+  min-height: 2rem;
+  padding: 0 var(--space-2);
+  color: var(--ink-soft);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.table-card-action:hover {
+  color: var(--ink);
+}
+
+.table-card-feedback {
+  padding-inline: var(--space-1);
+  color: var(--success);
+  font: 500 var(--text-sm) / 1.4 var(--font-sans);
+}
+
+.table-card-feedback--error {
+  color: var(--danger);
+}
+
+.table-dialog-body {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: var(--space-4);
+  gap: var(--space-3);
+}
+
+.table-dialog-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.table-dialog-scroll > table {
+  width: max-content;
+  min-width: 100%;
+}
+
+.table-dialog-scroll th,
+.table-dialog-scroll td {
+  padding: var(--space-2) var(--space-3);
+  vertical-align: middle;
+}
+
+.table-dialog-scroll [data-numeric] {
+  text-align: center;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.table-dialog-scroll tbody tr + tr :is(th, td) {
+  border-top: 1px solid var(--rule);
+}
+
+.table-dialog-scroll .term {
+  display: inline;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px dotted var(--accent);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: help;
+}
+
+.table-dialog-scroll .term:hover {
+  color: var(--accent);
+}
+
+.table-dialog-note {
+  flex: none;
+  border-top: 1px solid var(--rule);
+  padding: var(--space-2) 0 0;
+}

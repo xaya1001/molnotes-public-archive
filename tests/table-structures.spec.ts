@@ -296,3 +296,186 @@ test("columns keep shared alignment and readable short text while comparisons st
     ),
   ).toBeTruthy();
 });
+
+test("wide topic tables expand on demand with focus restoration and copy only non-structure tables", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const state = { copied: [] as string[], fail: false };
+    (window as unknown as { __clip: typeof state }).__clip = state;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          if (state.fail) throw new Error("denied");
+          state.copied.push(text);
+        },
+      },
+    });
+  });
+
+  // 1. Structure table at 390px: overflows -> expand dialog preserves structures and restores focus; copy is omitted.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/sites/table-samples/start");
+  const structCard = page.locator("figure.figure-card--table").first();
+  await expect(structCard).toHaveAttribute("data-table-scrolling", "");
+  await expect(
+    structCard.getByRole("button", { name: "复制表格" }),
+  ).toHaveCount(0);
+  const structExpand = structCard.getByRole("button", {
+    name: "放大查看：条件优化",
+  });
+  await expect(structExpand).toBeVisible();
+  await structExpand.click();
+  const structDialog = page.getByRole("dialog", { name: "条件优化" });
+  await expect(structDialog).toBeVisible();
+  await expect(structDialog.locator(".table-structure svg")).toHaveCount(3);
+  await expect(
+    structDialog.getByRole("button", { name: "复制表格" }),
+  ).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(structDialog).toHaveCount(0);
+  await expect(structExpand).toBeFocused();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(390);
+
+  // 2. Narrow and wide pure-text topic tables: narrow has no expand button; wide has expand + copy with feedback.
+  await page.route("**/api/topics/table-samples", async (route) => {
+    const response = await route.fetch();
+    const topic = await response.json();
+    topic.content.sources = [
+      { id: 1, title: "中性测试来源", kind: "测试", note: "测试出处说明" },
+    ];
+    topic.content.chapters[0].blocks = [
+      {
+        type: "table",
+        caption: "窄表样本",
+        columns: ["编号", "读数"],
+        rows: [
+          ["1", "12.5"],
+          ["2", "18.0"],
+        ],
+      },
+      {
+        type: "table",
+        caption: "宽表样本",
+        columns: [
+          "条目",
+          "链接",
+          "说明",
+          "温度\n(°C)",
+          "时间\n(h)",
+          "收率\n(%)",
+          "选择性",
+          "溶剂体系",
+          "催化剂",
+          "配体",
+          "添加剂",
+          "氛围",
+          "浓度\n(M)",
+          "后处理",
+          "纯度\n(%)",
+          "备注",
+        ],
+        rowHeader: true,
+        note: "表注：25 °C 条件下的中性样本。",
+        rows: [
+          [
+            "S-1",
+            { text: "查看详情", href: "/sites/table-samples/start" },
+            "较长的实验条件与对照说明文字用于验证长文本列左对齐与自动换行",
+            "25 °C",
+            "2 h",
+            "88 [1]",
+            "96:4",
+            "溶剂甲",
+            "催化甲",
+            "配体甲",
+            "添加剂甲",
+            "氮气",
+            "0.25",
+            "柱层析",
+            "99.2",
+            "中性记录一",
+          ],
+          [
+            "S-2",
+            { text: "第二条", href: "/sites/table-samples/start" },
+            "第二组对照条件描述",
+            "60 °C",
+            "4 h",
+            "91",
+            "99:1",
+            "溶剂乙",
+            "催化乙",
+            "配体乙",
+            "添加剂乙",
+            "氩气",
+            "0.50",
+            "重结晶",
+            "99.8",
+            "中性记录二",
+          ],
+        ],
+      },
+    ];
+    await route.fulfill({ response, json: topic });
+  });
+
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await page.goto("/sites/table-samples/start");
+  const cards = page.locator("figure.figure-card--table");
+  const narrowCard = cards.nth(0);
+  const wideCard = cards.nth(1);
+  await expect(
+    narrowCard.getByRole("button", { name: /放大查看/ }),
+  ).toHaveCount(0);
+  await expect(
+    narrowCard.getByRole("button", { name: "复制表格" }),
+  ).toBeVisible();
+
+  await wideCard.getByRole("button", { name: "复制表格" }).click();
+  await expect(wideCard.getByRole("status")).toHaveText("已复制");
+  const copied = await page.evaluate(
+    () => (window as unknown as { __clip: { copied: string[] } }).__clip.copied,
+  );
+  expect(copied.at(-1)).toContain("温度 (°C)");
+  expect(copied.at(-1)).toContain("25 °C");
+  expect(copied.at(-1)).toContain("88 [1]");
+  expect(copied.at(-1)).not.toContain("\u00a0");
+
+  await page.evaluate(() => {
+    (window as unknown as { __clip: { fail: boolean } }).__clip.fail = true;
+  });
+  await wideCard.getByRole("button", { name: "复制表格" }).click();
+  await expect(wideCard.getByRole("status")).toHaveText("复制失败");
+  await page.evaluate(() => {
+    (window as unknown as { __clip: { fail: boolean } }).__clip.fail = false;
+  });
+
+  for (const width of [1366, 390]) {
+    await page.setViewportSize({ width, height: width === 1366 ? 900 : 844 });
+    const expand = wideCard.getByRole("button", { name: "放大查看：宽表样本" });
+    await expect(expand).toBeVisible();
+    await expand.click();
+    const dialog = page.getByRole("dialog", { name: "宽表样本" });
+    await expect(dialog).toBeVisible();
+    await expect(
+      dialog.getByRole("link", { name: "查看详情" }),
+    ).toHaveAttribute("href", "/sites/table-samples/start");
+    await expect(
+      dialog.locator("tbody tr").first().locator("td").nth(1),
+    ).toHaveCSS("text-align", "start");
+    await expect(dialog.getByText("表注：", { exact: false })).toBeVisible();
+    await dialog.getByRole("button", { name: "查看来源 1" }).click();
+    await expect(page.getByText("测试出处说明", { exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(expand).toBeFocused();
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(width);
+  }
+});

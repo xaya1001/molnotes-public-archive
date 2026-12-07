@@ -145,7 +145,7 @@ test("dataset-driven labs use published options, defaults and reset", async ({
   await expect(select).toHaveValue("1");
   await select.selectOption("2");
   await expect(pk.locator("dd")).toHaveText("长时样本 [C]");
-  await pk.getByRole("button").click();
+  await pk.getByRole("button", { name: "恢复默认" }).click();
   await expect(select).toHaveValue("1");
   await expect(pk.locator("dd")).toHaveText("中时样本 [B]");
   const panel = page.getByRole("region", { name: "多终点比较", exact: true });
@@ -159,7 +159,7 @@ test("dataset-driven labs use published options, defaults and reset", async ({
   await expect(
     panel.locator("tbody tr").first().locator("td").last(),
   ).toHaveText("5.00");
-  await panel.getByRole("button").click();
+  await panel.getByRole("button", { name: "恢复默认" }).click();
   await expect(endpoint).toHaveValue("signal");
   await expect(
     panel.locator("tbody tr").first().locator("td").last(),
@@ -263,7 +263,7 @@ test("ATP datasets drive controls and comparisons", async ({
   await expect(rows.nth(2).locator("td").nth(3)).toHaveText("3.00");
   await step.fill("2");
   await expect(rows.nth(2).locator("td").nth(3)).toHaveText("201");
-  await atp.getByRole("button").click();
+  await atp.getByRole("button", { name: "恢复默认" }).click();
   await expect(select).toHaveValue("compound-x");
   await expect(step).toHaveValue("1");
   await atp.evaluate((el) =>
@@ -328,7 +328,7 @@ for (const viewport of viewports) {
     await expect(inputs.nth(0)).toHaveValue("alpha");
     await expect(inputs.nth(1)).toHaveValue("beta");
     await expect(inputs.nth(2)).toHaveValue("yes");
-    const result = lab.locator('[role="status"]');
+    const result = lab.locator(".callout");
     await expect(result).toContainText("1.00（n = 3）");
     await inputs.nth(2).selectOption("no");
     await expect(result).toContainText("1.00（n = 4）");
@@ -466,7 +466,7 @@ test("typed measured overlays update charts", async ({ page }, testInfo) => {
     })
     .toBe(true);
   await captureEvidence(page, testInfo.outputPath("decrease-overlay.png"));
-  await ternary.getByRole("button").click();
+  await ternary.getByRole("button", { name: "恢复默认" }).click();
   await expect(select).toHaveValue("none");
   await expect.poll(async () => (await scatterPoints(chart)).length).toBe(0);
   const kinetics = page.getByRole("region", {
@@ -536,7 +536,7 @@ test("chair reference data preserves bounds and temperature lookup", async ({
   await expect(lab.locator("dd")).toHaveCount(0);
   await expect(lab.locator('[role="status"]')).toBeVisible();
   await captureEvidence(page, testInfo.outputPath("chair-off-reference.png"));
-  await lab.getByRole("button").last().click();
+  await lab.getByRole("button", { name: "恢复默认" }).click();
   await expect(inputs.nth(0)).toHaveValue("5");
   await expect(inputs.nth(1)).toHaveValue("298.15");
   await expect(lab.locator("dd")).toHaveCount(1);
@@ -671,7 +671,7 @@ test("pKa datasets preserve solvent scales and ordered readings", async ({
     }),
   );
   await captureEvidence(page, testInfo.outputPath("pka-multiple.png"));
-  await dmso.getByRole("button").last().click();
+  await dmso.getByRole("button", { name: "恢复默认" }).click();
   await expect(dmso.getByRole("combobox").nth(0)).toHaveValue("donor-a");
   await expect(dmso.getByRole("combobox").nth(1)).toHaveValue("base-a");
   await expect(dmso.locator("dd")).toHaveCount(1);
@@ -699,11 +699,11 @@ test("Hammett datasets preserve exercise reveal and rendered rate slope", async 
   await expect(
     exercise.getByRole("combobox").nth(0).locator("option"),
   ).toHaveCount(3);
-  await expect(exercise.getByRole("status")).toHaveCount(1);
+  await expect(exercise.locator(".callout")).toHaveCount(1);
   await exercise.getByRole("spinbutton").fill("0.3");
-  await exercise.getByRole("button").last().click();
-  await expect(exercise.getByRole("status")).toHaveCount(2);
-  await expect(exercise.getByRole("status").last()).toContainText(
+  await exercise.getByRole("button", { name: "显示计算" }).click();
+  await expect(exercise.locator(".callout")).toHaveCount(2);
+  await expect(exercise.locator(".callout").last()).toContainText(
     "5 − 4.7 = 0.3",
   );
   await exercise.evaluate((el) =>
@@ -714,15 +714,15 @@ test("Hammett datasets preserve exercise reveal and rendered rate slope", async 
   );
   await captureEvidence(page, testInfo.outputPath("hammett-exercise.png"));
   await exercise.getByRole("combobox").nth(1).selectOption("meta");
-  await expect(exercise.getByRole("status")).toHaveCount(1);
-  await exercise.getByRole("button").last().click();
-  await expect(exercise.getByRole("status").last()).toContainText(
+  await expect(exercise.locator(".callout")).toHaveCount(1);
+  await exercise.getByRole("button", { name: "显示计算" }).click();
+  await expect(exercise.locator(".callout").last()).toContainText(
     "5 − 5.1 = -0.1",
   );
-  await exercise.getByRole("button").first().click();
+  await exercise.getByRole("button", { name: "恢复默认" }).click();
   await expect(exercise.getByRole("combobox").nth(1)).toHaveValue("para");
   await expect(exercise.getByRole("spinbutton")).toHaveValue("0");
-  await expect(exercise.getByRole("status")).toHaveCount(1);
+  await expect(exercise.locator(".callout")).toHaveCount(1);
   const rate = page.getByRole("region", {
     name: "取代效应样本 rate",
     exact: true,
@@ -730,7 +730,7 @@ test("Hammett datasets preserve exercise reveal and rendered rate slope", async 
   await expect(rate.getByRole("combobox").nth(0)).toHaveValue("reaction-a");
   await expect(rate.getByRole("combobox").nth(1)).toHaveValue("group-a");
   await expect(rate.getByRole("combobox").nth(2)).toHaveValue("meta");
-  await expect(rate.getByRole("status")).toContainText("10^-0.40");
+  await expect(rate.locator(".callout")).toContainText("10^-0.40");
   const chart = rate.locator(".line-chart");
   await chart.scrollIntoViewIfNeeded();
   const line = chart.locator('svg path[fill="none"][stroke-width="2"]');
@@ -757,6 +757,7 @@ test("Hammett datasets preserve exercise reveal and rendered rate slope", async 
   );
   await captureEvidence(page, testInfo.outputPath("hammett-positive.png"));
   await rate.getByRole("combobox").nth(0).selectOption("reaction-b");
+  await expect(rate.locator(".callout")).toContainText("10^0.60");
   await expect(rate.getByRole("status")).toContainText("10^0.60");
   await expect
     .poll(async () => {
@@ -771,4 +772,126 @@ test("Hammett datasets preserve exercise reveal and rendered rate slope", async 
   for (const lab of [exercise, rate])
     await expect(lab.getByRole("alert")).toHaveCount(0);
   expect(errors).toEqual([]);
+});
+
+test("line charts synchronize native legend, data table and keyboard point readout across redraws", async ({
+  page,
+}) => {
+  await page.setViewportSize(desktop);
+  await page.goto("/sites/instruments/overlays");
+  const lab = page.getByRole("region", { name: "三体实测叠加", exact: true });
+  const figure = lab.locator("figure.figure-card").first();
+  const legend = figure.getByRole("group", { name: "曲线图例" });
+  const legendButtons = legend.getByRole("button");
+  await expect(legendButtons).toHaveCount(2);
+  await expect(legendButtons.nth(0)).toHaveAttribute("aria-pressed", "true");
+  await expect(legendButtons.nth(1)).toHaveAttribute("aria-pressed", "true");
+
+  const dataSummary = figure.locator("details.chart-data > summary");
+  await dataSummary.click();
+  const dataTable = figure.locator("details.chart-data table");
+  await expect(dataTable).toBeVisible();
+  await expect(dataTable.locator("thead th")).toHaveText([
+    "序列",
+    "总药物浓度 Dtotal log10（nM）",
+    "目标蛋白物种比例（%）",
+  ]);
+  const initialRows = await dataTable.locator("tbody tr").count();
+  expect(initialRows).toBeGreaterThan(2);
+
+  // Toggle second series off via keyboard.
+  await legendButtons.nth(1).focus();
+  await page.keyboard.press("Enter");
+  await expect(legendButtons.nth(1)).toHaveAttribute("aria-pressed", "false");
+  const filteredRows = await dataTable.locator("tbody tr").count();
+  expect(filteredRows).toBeLessThan(initialRows);
+  await expect(dataTable.locator("tbody")).not.toContainText("TD / Ttotal");
+
+  // Single-focus keyboard point reader via aria-live="polite".
+  const chart = figure.locator(".line-chart");
+  expect(await chart.getAttribute("tabindex")).toBe("0");
+  expect(await chart.locator("svg [tabindex]").count()).toBe(0);
+  await chart.focus();
+  const readout = figure.locator('.chart-readout[aria-live="polite"]');
+  await expect(readout).toContainText("第 1/");
+  await expect(readout).toContainText("总药物浓度 Dtotal log10（nM）");
+  await page.keyboard.press("ArrowRight");
+  await expect(readout).toContainText("第 2/");
+  const pointTwoText = await readout.textContent();
+
+  // Resize from desktop 1366 to phone 390: preserve legend toggle and active point readout without overflow.
+  await page.setViewportSize(phone);
+  await expect(legendButtons.nth(1)).toHaveAttribute("aria-pressed", "false");
+  await expect(readout).toHaveText(pointTwoText ?? "");
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(phone.width);
+
+  // Toggle second series back on at 390px and verify table & legend stay synchronized.
+  await legendButtons.nth(1).click();
+  await expect(legendButtons.nth(1)).toHaveAttribute("aria-pressed", "true");
+  expect(await dataTable.locator("tbody tr").count()).toBe(initialRows);
+});
+
+test("labs announce presets, reset and committed dl-only edits without spamming on held slider keys", async ({
+  page,
+}) => {
+  // 1. Partial preset, block default reset, and dl-only readout announcement on 1366 & 390.
+  await page.setViewportSize(desktop);
+  await page.goto("/sites/instruments/chair");
+  const chair = page.getByRole("region", { name: "两态构象参考", exact: true });
+  const inputs = chair.getByRole("spinbutton");
+  const status = chair.getByRole("status");
+  await expect(status).toHaveText("");
+
+  await inputs.nth(1).fill("300");
+  await inputs.nth(1).blur();
+  await expect(status).toContainText("已更新读数");
+
+  // Partial preset overwrites only dg, leaving t = 300 intact.
+  await chair.getByRole("button", { name: "参考零差" }).click();
+  await expect(inputs.nth(0)).toHaveValue("0");
+  await expect(inputs.nth(1)).toHaveValue("300");
+  await expect(status).toContainText("已应用预设「参考零差」");
+
+  // Reset restores block defaults and announces dl-only readout.
+  await chair.getByRole("button", { name: "恢复默认" }).click();
+  await expect(inputs.nth(0)).toHaveValue("5");
+  await expect(inputs.nth(1)).toHaveValue("298.15");
+  await expect(status).toContainText("已恢复默认参数");
+  await expect(status).toContainText("7.5");
+
+  await page.setViewportSize(phone);
+  await expect(status).toBeVisible();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(phone.width);
+
+  // 2. Range slider suppresses intermediate key-hold announcements and announces once on keyup.
+  await page.setViewportSize(desktop);
+  await page.goto("/sites/instruments/atp");
+  const drug = page.getByRole("region", { name: "竞争浓度", exact: true });
+  const slider = drug.getByRole("slider");
+  const drugStatus = drug.getByRole("status");
+  await expect(drugStatus).toHaveText("");
+  await slider.evaluate((el) => {
+    const input = el as HTMLInputElement;
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }),
+    );
+    input.value = "2";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    input.value = "1";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await expect(drugStatus).toHaveText("");
+  await slider.evaluate((el) => {
+    el.dispatchEvent(
+      new KeyboardEvent("keyup", { key: "ArrowLeft", bubbles: true }),
+    );
+  });
+  await expect(drugStatus).toContainText("已更新读数");
+  await expect(drugStatus).toContainText("6.0");
 });

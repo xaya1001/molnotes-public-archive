@@ -473,3 +473,145 @@ test("two notebook tabs preserve opened and read entries for different notes", a
     await other.close();
   }
 });
+
+test("note markdown wide tables expand in dialog with terms, citations, copy feedback and original order", async ({
+  page,
+}) => {
+  page.on("pageerror", (error) => {
+    throw error;
+  });
+  await page.addInitScript(() => {
+    const state = { copied: [] as string[], fail: false };
+    (window as unknown as { __clip: typeof state }).__clip = state;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          if (state.fail) throw new Error("denied");
+          state.copied.push(text);
+        },
+      },
+    });
+  });
+
+  await page.route("**/api/notes/reader-test/first", async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({
+      json: {
+        ...body,
+        molecules: [],
+        diagrams: [],
+        citations: {
+          "c-1": {
+            type: "pdf",
+            title: "样本手册",
+            kind: "手册",
+            first: 1,
+            last: 1,
+            pages: [
+              {
+                page: 1,
+                size: [160, 80],
+                image: "/sites/instruments/static/sample.svg",
+              },
+            ],
+          },
+        },
+        html: [
+          '<h2 id="narrow">窄表</h2>',
+          "<p>前文段落。</p>",
+          '<div class="table-scroll"><table><thead><tr><th>编号</th><th style="text-align: right">值</th></tr></thead><tbody><tr><td>1</td><td style="text-align: right">10</td></tr></tbody></table></div>',
+          '<h2 id="wide">宽表对照</h2>',
+          "<p>宽表前段落。</p>",
+          '<div class="table-scroll"><table><thead><tr>' +
+            '<th>编号</th><th>术语</th><th>出处</th><th>链接</th><th style="text-align: right">温度</th>' +
+            "<th>时间</th><th>收率</th><th>指标A</th><th>指标B</th><th>批次号</th>" +
+            "<th>浓度</th><th>纯度</th><th>转化率</th><th>副产物</th><th>选择性</th><th>常数K</th><th>半衰期</th><th>备注编码</th>" +
+            "</tr></thead><tbody><tr>" +
+            '<td>A-1</td><td><button type="button" class="term" data-term="样品">样品</button></td>' +
+            '<td><button type="button" class="cite" data-cite="c-1">手册 p.1</button></td>' +
+            '<td><a href="/notes/reader-test/second">第二篇</a></td>' +
+            '<td style="text-align: right">25 °C</td><td>2 h</td><td>88%</td><td>12.50 ± 0.15 nM</td><td>48.20 ± 0.30 nM</td>' +
+            "<td>CAT-2026-0001</td><td>0.25 M</td><td>99.10%</td><td>95.00%</td><td>2.40%</td><td>98.50%</td><td>14.20 µM</td><td>6.80 h</td>" +
+            "<td>BATCH-2026-SAMPLE-WIDE-01</td>" +
+            "</tr></tbody></table></div>",
+          "<p>宽表后段落。</p>",
+        ].join(""),
+      },
+    });
+  });
+
+  for (const width of [1366, 390]) {
+    await page.setViewportSize({ width, height: width === 1366 ? 900 : 844 });
+    await page.goto("/notes/reader-test/first");
+    const cards = page.locator(".compiled-prose figure.figure-card--table");
+    const narrowCard = cards.nth(0);
+    const wideCard = cards.nth(1);
+
+    await expect(
+      narrowCard.getByRole("button", { name: /放大查看/ }),
+    ).toBeHidden();
+    await expect(
+      narrowCard.getByRole("button", { name: "复制表格" }),
+    ).toBeVisible();
+
+    const expand = wideCard.getByRole("button", { name: "放大查看：宽表对照" });
+    await expect(expand).toBeVisible();
+
+    await wideCard.getByRole("button", { name: "复制表格" }).click();
+    await expect(wideCard.getByRole("status")).toHaveText("已复制");
+    const copied = await page.evaluate(
+      () =>
+        (window as unknown as { __clip: { copied: string[] } }).__clip.copied,
+    );
+    expect(copied.at(-1)).toContain("A-1\t样品\t手册 p.1\t第二篇\t25 °C");
+
+    const orderBefore = await page
+      .locator(".compiled-prose")
+      .evaluate((el) =>
+        [...el.children].map(
+          (child) =>
+            child.tagName + ":" + (child.textContent?.slice(0, 5) ?? ""),
+        ),
+      );
+
+    await expand.click();
+    const dialog = page.getByRole("dialog", { name: "宽表对照" });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole("link", { name: "第二篇" })).toHaveAttribute(
+      "href",
+      "/notes/reader-test/second",
+    );
+    await expect(dialog.locator("thead th").nth(4)).toHaveCSS(
+      "text-align",
+      "right",
+    );
+
+    await dialog.getByRole("button", { name: "样品" }).click();
+    await expect(
+      page.getByText("供观察的对象。", { exact: true }),
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    await dialog.getByRole("button", { name: "手册 p.1" }).click();
+    await expect(page.getByRole("dialog", { name: "样本手册" })).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(expand).toBeFocused();
+
+    const orderAfter = await page
+      .locator(".compiled-prose")
+      .evaluate((el) =>
+        [...el.children].map(
+          (child) =>
+            child.tagName + ":" + (child.textContent?.slice(0, 5) ?? ""),
+        ),
+      );
+    expect(orderAfter).toEqual(orderBefore);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(width);
+  }
+});

@@ -1,5 +1,11 @@
 <script setup lang="ts">
-import { numericCell, observeTableCard } from "./table-card.ts";
+import {
+  copyTableText,
+  extractTableTsv,
+  hasNonTextTableCells,
+  numericCell,
+  observeTableCard,
+} from "./table-card.ts";
 import { highlightProse } from "./prose-search.ts";
 import PanelsFigure from "./PanelsFigure.vue";
 import LibraryReference from "./library/LibraryReference.vue";
@@ -11,6 +17,7 @@ import TimelineFigure from "./diagrams/TimelineFigure.vue";
 import ImageViewer from "./ImageViewer.vue";
 import TermDefinition from "./TermDefinition.vue";
 import CitedSource from "./CitedSource.vue";
+import UiDialog from "./UiDialog.vue";
 import type { Citation } from "./citations.ts";
 import type { NoteDiagram, NoteMolecules } from "../../shared/notes-index.ts";
 import type { GlossaryTerm } from "../../shared/glossary.ts";
@@ -46,7 +53,90 @@ const citation = ref<Citation>();
 const citationOpen = ref(false);
 const matches = ref<HTMLElement[]>([]);
 const current = ref(0);
+const tableOpen = ref(false);
+const tableTitle = ref("表格详情");
+const tableDialogHost = ref<HTMLElement>();
+const tableDialogCanCopy = ref(false);
+const tableDialogCopyFeedback = ref("");
+const tableDialogCopyFailed = ref(false);
+let activeTableSource: HTMLTableElement | null = null;
+let activeTableTrigger: HTMLElement | null = null;
+let dialogCopyTimer: ReturnType<typeof setTimeout> | undefined;
+let copyTimers: ReturnType<typeof setTimeout>[] = [];
 let tables: (() => void)[] = [];
+
+function clearCopyTimers() {
+  clearTimeout(dialogCopyTimer);
+  dialogCopyTimer = undefined;
+  for (const timer of copyTimers) clearTimeout(timer);
+  copyTimers = [];
+}
+
+function tableHeadingFor(card: HTMLElement, table: HTMLTableElement) {
+  const caption = table.querySelector("caption")?.textContent?.trim();
+  if (caption) return caption;
+  let sibling = card.previousElementSibling;
+  while (sibling) {
+    if (/^H[2-4]$/.test(sibling.tagName)) {
+      const text = sibling.textContent?.trim();
+      if (text) return text;
+    }
+    sibling = sibling.previousElementSibling;
+  }
+  return "表格详情";
+}
+
+function openProseTable(
+  table: HTMLTableElement,
+  title: string,
+  canCopy: boolean,
+  trigger: HTMLElement,
+) {
+  activeTableSource = table;
+  activeTableTrigger = trigger;
+  tableTitle.value = title;
+  tableDialogCanCopy.value = canCopy;
+  tableDialogCopyFeedback.value = "";
+  tableDialogCopyFailed.value = false;
+  tableOpen.value = true;
+}
+
+function restoreTableFocus(event: Event) {
+  if (activeTableTrigger?.isConnected) {
+    event.preventDefault();
+    activeTableTrigger.focus();
+  }
+}
+
+async function copyDialogTable() {
+  if (!activeTableSource || !tableDialogCanCopy.value) return;
+  const tsv = extractTableTsv(activeTableSource);
+  if (tsv === null) return;
+  const ok = await copyTableText(tsv);
+  tableDialogCopyFailed.value = !ok;
+  tableDialogCopyFeedback.value = ok ? "已复制" : "复制失败";
+  clearTimeout(dialogCopyTimer);
+  dialogCopyTimer = setTimeout(() => {
+    tableDialogCopyFeedback.value = "";
+  }, 2400);
+}
+
+watch(
+  [tableOpen, tableDialogHost],
+  ([open, host]) => {
+    if (!host) return;
+    if (!open || !activeTableSource) {
+      host.replaceChildren();
+      return;
+    }
+    const clone = activeTableSource.cloneNode(true) as HTMLTableElement;
+    clone.removeAttribute("id");
+    for (const node of clone.querySelectorAll("[id]"))
+      node.removeAttribute("id");
+    host.replaceChildren(clone);
+  },
+  { flush: "post" },
+);
 
 function cardFor(art: HTMLElement, table = false) {
   const card = document.createElement("figure");
@@ -60,10 +150,62 @@ function cardFor(art: HTMLElement, table = false) {
 }
 
 function formatProseCards(element: HTMLElement) {
-  for (const table of element.querySelectorAll(".table-scroll > table")) {
+  for (const table of element.querySelectorAll<HTMLTableElement>(
+    ".table-scroll > table",
+  )) {
     for (const cell of table.querySelectorAll("tbody td"))
       cell.toggleAttribute("data-numeric", numericCell(cell.textContent ?? ""));
-    tables.push(observeTableCard(cardFor(table.parentElement!, true)));
+    const scroll = table.parentElement!;
+    const card = cardFor(scroll, true);
+    const canCopy = !hasNonTextTableCells(table);
+    const title = tableHeadingFor(card, table);
+    const actions = document.createElement("div");
+    actions.className = "table-card-actions";
+    const feedback = document.createElement("span");
+    feedback.className = "table-card-feedback";
+    feedback.setAttribute("role", "status");
+    feedback.hidden = true;
+    actions.append(feedback);
+    if (canCopy) {
+      const copyButton = document.createElement("button");
+      copyButton.type = "button";
+      copyButton.className = "button button--quiet table-card-action";
+      copyButton.textContent = "复制表格";
+      let hideTimer: ReturnType<typeof setTimeout> | undefined;
+      copyButton.addEventListener("click", async () => {
+        const tsv = extractTableTsv(table);
+        if (tsv === null) return;
+        const ok = await copyTableText(tsv);
+        feedback.classList.toggle("table-card-feedback--error", !ok);
+        feedback.textContent = ok ? "已复制" : "复制失败";
+        feedback.hidden = false;
+        clearTimeout(hideTimer);
+        hideTimer = setTimeout(() => {
+          feedback.textContent = "";
+          feedback.hidden = true;
+        }, 2400);
+        copyTimers.push(hideTimer);
+      });
+      actions.append(copyButton);
+    }
+    const expandButton = document.createElement("button");
+    expandButton.type = "button";
+    expandButton.className = "button button--quiet table-card-action";
+    expandButton.textContent = "放大查看";
+    expandButton.setAttribute("aria-label", `放大查看：${title}`);
+    expandButton.hidden = true;
+    expandButton.addEventListener("click", () => {
+      openProseTable(table, title, canCopy, expandButton);
+    });
+    actions.append(expandButton);
+    actions.hidden = !canCopy;
+    scroll.before(actions);
+    tables.push(
+      observeTableCard(card, (isOverflowing) => {
+        expandButton.hidden = !isOverflowing;
+        actions.hidden = !canCopy && !isOverflowing;
+      }),
+    );
   }
   const imageParagraphs = new Map<HTMLElement, HTMLElement>();
   for (const image of element.querySelectorAll<HTMLElement>(".note-image")) {
@@ -121,6 +263,10 @@ function highlight() {
 }
 async function render() {
   ready.value = false;
+  tableOpen.value = false;
+  activeTableSource = null;
+  activeTableTrigger = null;
+  clearCopyTimers();
   await nextTick();
   tables.forEach((stop) => stop());
   tables = [];
@@ -170,6 +316,7 @@ watch(
   },
 );
 onBeforeUnmount(() => {
+  clearCopyTimers();
   tables.forEach((stop) => stop());
   ready.value = false;
 });
@@ -201,6 +348,40 @@ defineExpose({ showMatch });
       <LibraryReference v-else :reference="row.reference" />
     </Teleport>
   </template>
+  <UiDialog
+    v-model:open="tableOpen"
+    :title="tableTitle"
+    size="full"
+    close-label="关闭表格"
+    @close-auto-focus="restoreTableFocus"
+  >
+    <template #toolbar>
+      <template v-if="tableDialogCanCopy">
+        <span
+          v-if="tableDialogCopyFeedback"
+          class="table-card-feedback"
+          :class="{ 'table-card-feedback--error': tableDialogCopyFailed }"
+          role="status"
+        >
+          {{ tableDialogCopyFeedback }}
+        </span>
+        <button
+          type="button"
+          class="button button--quiet table-card-action"
+          @click="copyDialogTable"
+        >
+          复制表格
+        </button>
+      </template>
+    </template>
+    <div class="table-dialog-body">
+      <div
+        ref="tableDialogHost"
+        class="table-dialog-scroll prose"
+        @click="click"
+      />
+    </div>
+  </UiDialog>
   <TermDefinition v-model:open="termOpen" :term="term" />
   <ImageViewer
     v-model:open="imageOpen"

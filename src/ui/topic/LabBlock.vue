@@ -26,12 +26,22 @@ const values = reactive<Record<string, number | string>>(
 );
 // The `revealed` part of a result shows after the button and hides again on any change.
 const revealed = ref(false);
+const statusMessage = ref("");
+let rangeKeyHeld = false;
+let rangeKeyChanged = false;
+const rangeKeys = new Set([
+  "ArrowLeft",
+  "ArrowRight",
+  "ArrowUp",
+  "ArrowDown",
+  "PageUp",
+  "PageDown",
+  "Home",
+  "End",
+]);
 watch(values, () => {
   revealed.value = false;
 });
-function applyPreset(preset: Record<string, number | string>) {
-  Object.assign(values, preset);
-}
 const defaults = Object.fromEntries(
   inputs.map((input) => [
     input.id,
@@ -48,6 +58,72 @@ const outcome = computed<{ result: LabResult | null; error: string }>(() => {
     };
   }
 });
+function summarizeOutcome() {
+  const { result, error } = outcome.value;
+  if (error || !result) return "";
+  if (result.summary) return result.summary;
+  if (result.readouts?.length) {
+    const shown = result.readouts
+      .slice(0, 3)
+      .map((item) => `${item.label} ${item.value}`)
+      .join("；");
+    return result.readouts.length > 3
+      ? `${shown}（共 ${result.readouts.length} 项读数）`
+      : shown;
+  }
+  if (result.charts?.length) return "曲线已更新";
+  if (result.tables?.length) return "表格已更新";
+  return "";
+}
+function announce(prefix: string) {
+  if (outcome.value.error) {
+    statusMessage.value = "";
+    return;
+  }
+  const detail = summarizeOutcome();
+  statusMessage.value = detail ? `${prefix}：${detail}` : prefix;
+}
+function applyPreset(preset: {
+  label: string;
+  values: Record<string, number | string>;
+}) {
+  Object.assign(values, preset.values);
+  revealed.value = false;
+  announce(`已应用预设「${preset.label}」`);
+}
+function resetDefaults() {
+  Object.assign(values, defaults);
+  revealed.value = false;
+  announce("已恢复默认参数");
+}
+function onInputCommit() {
+  announce("已更新读数");
+}
+function onRangeKeydown(event: KeyboardEvent) {
+  if (rangeKeys.has(event.key)) rangeKeyHeld = true;
+}
+function onRangeChange() {
+  if (rangeKeyHeld) {
+    rangeKeyChanged = true;
+    return;
+  }
+  onInputCommit();
+}
+function onRangeKeyup(event: KeyboardEvent) {
+  if (!rangeKeys.has(event.key)) return;
+  rangeKeyHeld = false;
+  if (rangeKeyChanged) {
+    rangeKeyChanged = false;
+    onInputCommit();
+  }
+}
+function onRangeBlur() {
+  if (rangeKeyChanged) {
+    rangeKeyChanged = false;
+    onInputCommit();
+  }
+  rangeKeyHeld = false;
+}
 </script>
 
 <template>
@@ -60,7 +136,7 @@ const outcome = computed<{ result: LabResult | null; error: string }>(() => {
         :key="preset.label"
         class="button"
         type="button"
-        @click="applyPreset(preset.values)"
+        @click="applyPreset(preset)"
       >
         {{ preset.label }}
       </button>
@@ -68,7 +144,7 @@ const outcome = computed<{ result: LabResult | null; error: string }>(() => {
         v-if="block.reset"
         class="button button--quiet"
         type="button"
-        @click="applyPreset(defaults)"
+        @click="resetDefaults"
       >
         恢复默认
       </button>
@@ -78,7 +154,11 @@ const outcome = computed<{ result: LabResult | null; error: string }>(() => {
         >{{ input.label
         }}<template v-if="'unit' in input && input.unit">
           （{{ input.unit }}）</template
-        ><select v-if="input.kind === 'select'" v-model="values[input.id]">
+        ><select
+          v-if="input.kind === 'select'"
+          v-model="values[input.id]"
+          @change="onInputCommit"
+        >
           <option
             v-for="option in input.options"
             :key="String(option.value)"
@@ -87,14 +167,18 @@ const outcome = computed<{ result: LabResult | null; error: string }>(() => {
             {{ option.label }}
           </option></select
         ><template v-else-if="input.control === 'range'"
-          ><output>{{ values[input.id] }}</output
+          ><span class="range-value num">{{ values[input.id] }}</span
           ><input
             v-model.number="values[input.id]"
             type="range"
             :min="input.min"
             :max="input.max"
             :step="input.step"
-            :aria-label="input.label" /></template
+            :aria-label="input.label"
+            @keydown="onRangeKeydown"
+            @keyup="onRangeKeyup"
+            @blur="onRangeBlur"
+            @change="onRangeChange" /></template
         ><input
           v-else
           v-model.number="values[input.id]"
@@ -102,6 +186,7 @@ const outcome = computed<{ result: LabResult | null; error: string }>(() => {
           :min="input.min"
           :max="input.max"
           :step="input.step"
+          @change="onInputCommit"
       /></label>
     </div>
     <p v-if="outcome.error" role="alert">{{ outcome.error }}</p>
@@ -114,7 +199,7 @@ const outcome = computed<{ result: LabResult | null; error: string }>(() => {
         :key="i"
       >
         <template v-if="part">
-          <div v-if="part.summary" role="status" class="callout">
+          <div v-if="part.summary" class="callout">
             {{ part.summary }}
           </div>
           <dl v-if="part.readouts?.length" class="readouts">
@@ -156,6 +241,15 @@ const outcome = computed<{ result: LabResult | null; error: string }>(() => {
         </button>
       </p>
     </template>
+    <p
+      class="lab-status"
+      :class="{ 'visually-hidden': !statusMessage }"
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+    >
+      {{ statusMessage }}
+    </p>
   </section>
 </template>
 
@@ -178,6 +272,20 @@ select {
   max-width: 100%;
   box-sizing: border-box;
   padding: var(--space-2);
+}
+.lab-status {
+  margin: var(--space-3) 0 0;
+  padding: var(--space-2) var(--space-3);
+  border-left: 2px solid var(--rule-strong);
+  background: var(--paper-deep);
+  color: var(--ink-soft);
+  font: var(--text-sm) / 1.5 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.callout {
+  margin-top: var(--space-3);
+  overflow-wrap: anywhere;
 }
 .readouts {
   display: grid;
@@ -205,6 +313,7 @@ select {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
+  margin-bottom: var(--space-3);
 }
 .title {
   margin: 0 0 var(--space-2);

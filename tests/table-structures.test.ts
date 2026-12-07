@@ -15,6 +15,11 @@ import {
   tableTextPieces,
   tableTextAlign,
 } from "../src/ui/topic/table-text.ts";
+import {
+  cleanTableCellText,
+  formatTableTsv,
+  numericCell,
+} from "../src/ui/table-card.ts";
 import { blockSearchText } from "../shared/topic-runtime.ts";
 import { validateTopicContent } from "../shared/topic-content.ts";
 import { recordsCsv, filterRecords } from "../src/ui/topic/patent-filter.ts";
@@ -329,6 +334,22 @@ test("table automatic subscripts distinguish complete formula words from identif
     explicit.filter((run) => run.script === "super").map((run) => run.text),
     ["2-"],
   );
+});
+
+test("table copy formatting cleans display whitespace and produces tab-separated rows", () => {
+  assert.equal(
+    cleanTableCellText("  25\u00a0°C\n\t(2\u00a0h)  "),
+    "25 °C (2 h)",
+  );
+  assert.equal(
+    formatTableTsv([
+      ["Sample", "Temp\n(°C)", "Yield (%)"],
+      ["A-1", "25\u00a0°C", "92 [1]"],
+    ]),
+    "Sample\tTemp (°C)\tYield (%)\nA-1\t25 °C\t92 [1]",
+  );
+  assert.equal(numericCell("≥ 95%"), true);
+  assert.equal(numericCell("Sample A"), false);
 });
 
 test("SAR references reject absent groups and collections while unconfirmed structures remain valid", async () => {
