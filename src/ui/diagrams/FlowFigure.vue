@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import FigureCard from "../FigureCard.vue";
+import UiDialog from "../UiDialog.vue";
 import {
   computed,
   nextTick,
   onBeforeUnmount,
   onMounted,
   ref,
+  useId,
   watch,
 } from "vue";
 import DiagramText from "./DiagramText.vue";
@@ -32,7 +34,19 @@ import {
   type Point,
 } from "./flow.ts";
 
-const props = defineProps<{ flow: Flow; caption?: string }>();
+defineOptions({ name: "FlowFigure" });
+
+const props = withDefaults(
+  defineProps<{ flow: Flow; caption?: string; inDialog?: boolean }>(),
+  { inDialog: false },
+);
+const activeStep = defineModel<number | null>("activeStep", { default: null });
+const instanceId = useId();
+const zoomed = ref(false);
+const zoomTrigger = ref<HTMLButtonElement | null>(null);
+const descriptions = ref<InstanceType<typeof StepDescriptions> | null>(null);
+const markerEls = ref<HTMLButtonElement[]>([]);
+
 const chain = computed(() => normalizeFlowChain(props.flow));
 const layoutInput = computed(() => chain.value?.flow ?? props.flow);
 
@@ -48,7 +62,8 @@ const compactBelow = 6.5;
 const arrow = 6;
 
 const card = ref<InstanceType<typeof FigureCard>>();
-const root = computed(() => card.value?.art);
+const stage = ref<HTMLElement | null>(null);
+const root = computed(() => stage.value ?? card.value?.art);
 const width = ref(0);
 const em = ref(14);
 let pen: CanvasRenderingContext2D | null = null;
@@ -59,6 +74,7 @@ onMounted(() => {
   em.value = parseFloat(getComputedStyle(root.value).fontSize) || 14;
   pen = document.createElement("canvas").getContext("2d");
   if (pen) pen.font = getComputedStyle(root.value).font;
+  width.value = root.value.clientWidth;
   observer = new ResizeObserver(([entry]) => {
     cancelAnimationFrame(measureFrame);
     measureFrame = requestAnimationFrame(() => {
@@ -71,6 +87,192 @@ onBeforeUnmount(() => {
   observer?.disconnect();
   cancelAnimationFrame(measureFrame);
 });
+
+const hasSteps = computed(() => Boolean(props.flow.steps?.length));
+const stepTargets = computed(() =>
+  (props.flow.steps ?? []).map((step) => {
+    const nodeIndex = props.flow.nodes.findIndex((n) => n.id === step.at);
+    if (nodeIndex >= 0) {
+      return {
+        nodeIndex,
+        edgeIndex: -1,
+        relatedNodes: [nodeIndex],
+        blocked: Boolean(step.block),
+      };
+    }
+    const edgeIndex = props.flow.edges.findIndex(
+      (e) => `${e.from} > ${e.to}` === step.at,
+    );
+    const edge = edgeIndex >= 0 ? props.flow.edges[edgeIndex] : undefined;
+    const fromIndex = edge
+      ? props.flow.nodes.findIndex((n) => n.id === edge.from)
+      : -1;
+    const toIndex = edge
+      ? props.flow.nodes.findIndex((n) => n.id === edge.to)
+      : -1;
+    return {
+      nodeIndex: -1,
+      edgeIndex,
+      relatedNodes: [fromIndex, toIndex].filter((i) => i >= 0),
+      blocked: Boolean(step.block),
+    };
+  }),
+);
+const nodeStepIndices = computed(() =>
+  props.flow.nodes.map((node) =>
+    (props.flow.steps ?? [])
+      .map((step, index) => (step.at === node.id ? index : -1))
+      .filter((index) => index >= 0),
+  ),
+);
+const edgeStepIndices = computed(() =>
+  props.flow.edges.map((edge) =>
+    (props.flow.steps ?? [])
+      .map((step, index) =>
+        step.at === `${edge.from} > ${edge.to}` ? index : -1,
+      )
+      .filter((index) => index >= 0),
+  ),
+);
+const activeTarget = computed(() =>
+  activeStep.value === null
+    ? null
+    : (stepTargets.value[activeStep.value] ?? null),
+);
+
+const dialogTitle = computed(
+  () => props.caption?.trim() || props.flow.over?.trim() || "流程图",
+);
+const zoomButtonLabel = computed(() =>
+  props.caption?.trim() || props.flow.over?.trim()
+    ? `放大查看：${dialogTitle.value}`
+    : "放大查看流程图",
+);
+
+watch(
+  () => props.flow,
+  () => {
+    if (!props.inDialog) {
+      activeStep.value = null;
+      zoomed.value = false;
+    }
+  },
+);
+
+watch(zoomed, async (open, wasOpen) => {
+  if (!open && wasOpen) {
+    await nextTick();
+    if (document.activeElement !== zoomTrigger.value) {
+      zoomTrigger.value?.focus();
+    }
+  }
+});
+
+let pointerDownPending = false;
+let pointerDownActive: number | null = null;
+
+function onDiagramPointerDown() {
+  pointerDownPending = true;
+  pointerDownActive = activeStep.value;
+  window.addEventListener(
+    "pointerup",
+    () => {
+      setTimeout(() => {
+        pointerDownPending = false;
+        pointerDownActive = null;
+      }, 0);
+    },
+    { once: true },
+  );
+}
+
+function onDiagramFocus(index: number) {
+  if (pointerDownPending || index < 0) return;
+  activeStep.value = index;
+}
+
+function onDiagramClick(index: number) {
+  if (index < 0) return;
+  const previous = pointerDownPending ? pointerDownActive : activeStep.value;
+  pointerDownPending = false;
+  pointerDownActive = null;
+  activeStep.value = previous === index ? null : index;
+}
+
+function toggleStep(index: number) {
+  if (index < 0) return;
+  activeStep.value = activeStep.value === index ? null : index;
+}
+
+function clearStep() {
+  activeStep.value = null;
+}
+
+function onEscape() {
+  if (props.inDialog || activeStep.value === null) return;
+  activeStep.value = null;
+}
+
+function activeOrFirstNodeStep(nodeIndex: number) {
+  const steps = nodeStepIndices.value[nodeIndex];
+  if (!steps.length) return -1;
+  return activeStep.value !== null && steps.includes(activeStep.value)
+    ? activeStep.value
+    : steps[0];
+}
+
+function activeOrFirstEdgeStep(edgeIndex: number) {
+  const steps = edgeStepIndices.value[edgeIndex];
+  if (!steps.length) return -1;
+  return activeStep.value !== null && steps.includes(activeStep.value)
+    ? activeStep.value
+    : steps[0];
+}
+
+function isNodeStepActive(nodeIndex: number) {
+  return (
+    activeStep.value !== null &&
+    nodeStepIndices.value[nodeIndex].includes(activeStep.value)
+  );
+}
+
+function stepMarkerLabel(stepIndex: number) {
+  const step = props.flow.steps?.[stepIndex];
+  const number = stepIndex + 1;
+  return step?.title ? `步骤 ${number}：${step.title}` : `步骤 ${number}`;
+}
+
+function nodeStepLabel(nodeIndex: number) {
+  const stepIndex = activeOrFirstNodeStep(nodeIndex);
+  const text = props.flow.nodes[nodeIndex].text.replace(/\s+/g, " ").trim();
+  if (stepIndex < 0) return text;
+  return `${stepMarkerLabel(stepIndex)}（${text}）`;
+}
+
+function locateStep(stepIndex: number) {
+  activeStep.value = stepIndex;
+  const target = stepTargets.value[stepIndex];
+  if (!target) return;
+  const element =
+    target.nodeIndex >= 0 &&
+    nodeStepIndices.value[target.nodeIndex].length === 1
+      ? nodeEls.value.find((el) => el.dataset.node === String(target.nodeIndex))
+      : markerEls.value.find((el) => el.dataset.step === String(stepIndex));
+  if (!element) return;
+  element.focus({ preventScroll: true });
+  element.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+function returnToStep(stepIndex: number) {
+  if (stepIndex < 0) return;
+  activeStep.value = stepIndex;
+  descriptions.value?.focusStep(stepIndex);
+}
+
+function openZoom() {
+  zoomTrigger.value?.focus();
+  zoomed.value = true;
+}
 
 const mostEdgeSteps = computed(() =>
   Math.max(
@@ -496,126 +698,302 @@ function blockLabelStyle(marker: {
 <template>
   <FigureCard
     ref="card"
-    :caption="caption"
+    :caption="inDialog ? undefined : caption"
     class="flow"
-    :class="[`flow--${mode}`, { 'flow--compact': compact }]"
+    :class="[
+      `flow--${mode}`,
+      {
+        'flow--compact': compact,
+        'flow--dialog': inDialog,
+        'flow--has-selection': activeStep !== null,
+      },
+    ]"
+    @keydown.esc="onEscape"
   >
-    <div class="flow-frame" :style="{ width: `${layout.width}px` }">
-      <p v-if="flow.over" class="flow-over">
-        <DiagramText :text="flow.over" />
-      </p>
-      <div class="flow-canvas" :style="{ height: `${canvasHeight}px` }">
-        <svg
-          class="flow-lines"
-          :width="layout.width"
-          :height="layout.height"
-          aria-hidden="true"
+    <div v-if="!inDialog || (activeStep !== null && hasSteps)" class="flow-bar">
+      <div v-if="activeStep !== null && hasSteps" class="flow-bar-selection">
+        <button
+          type="button"
+          class="button button--quiet flow-bar-action"
+          :aria-label="`回到步骤 ${activeStep + 1} 说明`"
+          @click="returnToStep(activeStep)"
         >
-          <g
-            v-for="(line, i) in lines"
-            :key="i"
-            :class="{ 'flow-edge--dashed': flow.edges[i].dashed }"
-          >
-            <path class="flow-edge" :d="line.line" />
-            <path class="flow-arrow" :d="line.head" />
-          </g>
+          回到步骤 {{ activeStep + 1 }} 说明
+        </button>
+        <button
+          type="button"
+          class="button button--quiet flow-bar-action"
+          @click="clearStep()"
+        >
+          清除选中
+        </button>
+      </div>
+      <button
+        v-if="!inDialog"
+        ref="zoomTrigger"
+        type="button"
+        class="button button--quiet flow-zoom-button"
+        :aria-label="zoomButtonLabel"
+        @click="openZoom()"
+      >
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" />
         </svg>
-        <template
-          v-for="{ n: i, edges } in readingOrder"
-          :key="flow.nodes[i].id"
-        >
-          <span
-            v-for="edge in edges"
-            :key="`label-${edge}`"
-            ref="labelEls"
-            class="flow-label"
-            :data-edge="edge"
-            :class="{
-              'flow-label--on': branched && branchLayout?.edges[edge].label?.on,
-            }"
-            :style="labelStyle(edge)"
-            ><DiagramText :text="flow.edges[edge].text"
-          /></span>
-          <div
-            ref="nodeEls"
-            :data-node="i"
-            class="flow-node"
-            :class="[
-              `flow-node--${flow.nodes[i].kind}`,
-              `flow-node--${flow.nodes[i].tone}`,
-              {
-                'flow-node--from-above': fromAbove[i],
-                'flow-node--stepped': flow.steps?.some(
-                  (step) => step.at === flow.nodes[i].id,
-                ),
-              },
-            ]"
-            :style="{
-              left: `${layout.nodes[i].x}px`,
-              top: `${layout.nodes[i].y}px`,
-              width: `${layout.nodes[i].w}px`,
-            }"
-          >
-            <span v-if="flow.nodes[i].tag" class="flow-tag"
-              ><DiagramText :text="flow.nodes[i].tag"
-            /></span>
-            <div class="flow-box">
-              <svg
-                v-if="flow.nodes[i].kind === 'ask'"
-                class="flow-shape"
-                :viewBox="shape(i).view"
-                preserveAspectRatio="none"
-                aria-hidden="true"
+        <span>放大查看</span>
+      </button>
+    </div>
+    <div class="flow-stage-scroll">
+      <div ref="stage" class="flow-stage">
+        <div class="flow-frame" :style="{ width: `${layout.width}px` }">
+          <p v-if="flow.over" class="flow-over">
+            <DiagramText :text="flow.over" />
+          </p>
+          <div class="flow-canvas" :style="{ height: `${canvasHeight}px` }">
+            <svg
+              class="flow-lines"
+              :width="layout.width"
+              :height="layout.height"
+              aria-hidden="true"
+            >
+              <g
+                v-for="(line, i) in lines"
+                :key="i"
+                class="flow-edge-group"
+                :data-edge-line="i"
+                :class="{
+                  'flow-edge--dashed': flow.edges[i].dashed,
+                  'flow-edge-group--active': activeTarget?.edgeIndex === i,
+                  'flow-edge-group--blocked':
+                    activeTarget?.edgeIndex === i && activeTarget?.blocked,
+                  'flow-edge-group--dimmed':
+                    activeTarget !== null && activeTarget.edgeIndex !== i,
+                }"
               >
-                <polygon
-                  :points="shape(i).points"
-                  vector-effect="non-scaling-stroke"
-                />
-              </svg>
-              <span class="flow-text"
-                ><DiagramText :text="flow.nodes[i].text"
+                <path class="flow-edge" :d="line.line" />
+                <path class="flow-arrow" :d="line.head" />
+              </g>
+            </svg>
+            <template
+              v-for="{ n: i, edges } in readingOrder"
+              :key="flow.nodes[i].id"
+            >
+              <span
+                v-for="edge in edges"
+                :key="`label-${edge}`"
+                ref="labelEls"
+                class="flow-label"
+                :data-edge="edge"
+                :class="{
+                  'flow-label--on':
+                    branched && branchLayout?.edges[edge].label?.on,
+                  'flow-label--interactive': edgeStepIndices[edge].length > 0,
+                  'flow-label--active': activeTarget?.edgeIndex === edge,
+                  'flow-label--blocked':
+                    activeTarget?.edgeIndex === edge && activeTarget?.blocked,
+                  'flow-label--dimmed':
+                    activeTarget !== null && activeTarget.edgeIndex !== edge,
+                }"
+                :style="labelStyle(edge)"
+                @pointerdown="
+                  edgeStepIndices[edge].length
+                    ? onDiagramPointerDown()
+                    : undefined
+                "
+                @click="
+                  edgeStepIndices[edge].length
+                    ? onDiagramClick(activeOrFirstEdgeStep(edge))
+                    : undefined
+                "
+                ><DiagramText :text="flow.edges[edge].text"
               /></span>
-            </div>
+              <div
+                ref="nodeEls"
+                :data-node="i"
+                class="flow-node"
+                :class="[
+                  `flow-node--${flow.nodes[i].kind}`,
+                  `flow-node--${flow.nodes[i].tone}`,
+                  {
+                    'flow-node--from-above': fromAbove[i],
+                    'flow-node--stepped': nodeStepIndices[i].length > 0,
+                    'flow-node--active': activeTarget?.nodeIndex === i,
+                    'flow-node--related':
+                      activeTarget !== null &&
+                      activeTarget.nodeIndex !== i &&
+                      activeTarget.relatedNodes.includes(i),
+                    'flow-node--dimmed':
+                      activeTarget !== null &&
+                      activeTarget.nodeIndex !== i &&
+                      !activeTarget.relatedNodes.includes(i),
+                  },
+                ]"
+                :tabindex="nodeStepIndices[i].length > 0 ? 0 : undefined"
+                :role="nodeStepIndices[i].length > 0 ? 'button' : undefined"
+                :aria-pressed="
+                  nodeStepIndices[i].length > 0
+                    ? isNodeStepActive(i)
+                    : undefined
+                "
+                :aria-label="
+                  nodeStepIndices[i].length > 0 ? nodeStepLabel(i) : undefined
+                "
+                :aria-controls="
+                  nodeStepIndices[i].length > 0
+                    ? `${instanceId}-step-${activeOrFirstNodeStep(i)}`
+                    : undefined
+                "
+                :style="{
+                  left: `${layout.nodes[i].x}px`,
+                  top: `${layout.nodes[i].y}px`,
+                  width: `${layout.nodes[i].w}px`,
+                }"
+                @pointerdown="
+                  nodeStepIndices[i].length ? onDiagramPointerDown() : undefined
+                "
+                @focus="
+                  nodeStepIndices[i].length
+                    ? onDiagramFocus(activeOrFirstNodeStep(i))
+                    : undefined
+                "
+                @click="
+                  nodeStepIndices[i].length
+                    ? onDiagramClick(activeOrFirstNodeStep(i))
+                    : undefined
+                "
+                @keydown.enter.prevent="
+                  nodeStepIndices[i].length
+                    ? returnToStep(activeOrFirstNodeStep(i))
+                    : undefined
+                "
+                @keydown.space.prevent="
+                  nodeStepIndices[i].length
+                    ? toggleStep(activeOrFirstNodeStep(i))
+                    : undefined
+                "
+              >
+                <span v-if="flow.nodes[i].tag" class="flow-tag"
+                  ><DiagramText :text="flow.nodes[i].tag"
+                /></span>
+                <div class="flow-box">
+                  <svg
+                    v-if="flow.nodes[i].kind === 'ask'"
+                    class="flow-shape"
+                    :viewBox="shape(i).view"
+                    preserveAspectRatio="none"
+                    aria-hidden="true"
+                  >
+                    <polygon
+                      :points="shape(i).points"
+                      vector-effect="non-scaling-stroke"
+                    />
+                  </svg>
+                  <span class="flow-text"
+                    ><DiagramText :text="flow.nodes[i].text"
+                  /></span>
+                </div>
+              </div>
+            </template>
+            <template
+              v-for="marker in stepMarkers"
+              :key="`step-${marker.index}`"
+            >
+              <span
+                v-if="marker.block"
+                class="flow-block"
+                :class="{
+                  'flow-block--vertical': marker.vertical,
+                  'flow-block--dimmed':
+                    activeStep !== null && activeStep !== marker.index,
+                }"
+                :style="{ left: `${marker.x}px`, top: `${marker.y}px` }"
+                aria-hidden="true"
+              />
+              <button
+                ref="markerEls"
+                type="button"
+                class="flow-step-number step-number"
+                :class="{
+                  'step-number--blocked': marker.block,
+                  'flow-step-number--active': activeStep === marker.index,
+                  'flow-step-number--dimmed':
+                    activeStep !== null && activeStep !== marker.index,
+                }"
+                :data-step="marker.index"
+                :data-node="marker.node"
+                :tabindex="
+                  marker.node !== undefined &&
+                  nodeStepIndices[marker.node].length === 1
+                    ? -1
+                    : 0
+                "
+                :aria-pressed="activeStep === marker.index"
+                :aria-label="stepMarkerLabel(marker.index)"
+                :aria-controls="`${instanceId}-step-${marker.index}`"
+                :style="{
+                  left: `${marker.x + (marker.block && marker.vertical ? -19 : 0)}px`,
+                  top: `${marker.y + (marker.block ? (marker.vertical ? 0 : -19) : 0)}px`,
+                }"
+                @pointerdown.stop="onDiagramPointerDown"
+                @focus="onDiagramFocus(marker.index)"
+                @click.stop="onDiagramClick(marker.index)"
+                @keydown.enter.prevent="returnToStep(marker.index)"
+                @keydown.space.prevent="toggleStep(marker.index)"
+              >
+                {{ marker.index + 1 }}
+              </button>
+              <span
+                v-if="marker.block"
+                class="flow-block-label"
+                :class="{
+                  'flow-block-label--active': activeStep === marker.index,
+                  'flow-block-label--dimmed':
+                    activeStep !== null && activeStep !== marker.index,
+                }"
+                :style="blockLabelStyle(marker)"
+                @pointerdown.stop="onDiagramPointerDown"
+                @click.stop="onDiagramClick(marker.index)"
+                >{{ marker.block }}</span
+              >
+            </template>
           </div>
-        </template>
-        <template v-for="marker in stepMarkers" :key="`step-${marker.index}`">
-          <span
-            v-if="marker.block"
-            class="flow-block"
-            :class="{ 'flow-block--vertical': marker.vertical }"
-            :style="{ left: `${marker.x}px`, top: `${marker.y}px` }"
-            aria-hidden="true"
-          />
-          <span
-            class="flow-step-number step-number"
-            :class="{ 'step-number--blocked': marker.block }"
-            :data-step="marker.index"
-            :data-node="marker.node"
-            :style="{
-              left: `${marker.x + (marker.block && marker.vertical ? -19 : 0)}px`,
-              top: `${marker.y + (marker.block ? (marker.vertical ? 0 : -19) : 0)}px`,
-            }"
-            >{{ marker.index + 1 }}</span
-          >
-          <span
-            v-if="marker.block"
-            class="flow-block-label"
-            :style="blockLabelStyle(marker)"
-            >{{ marker.block }}</span
-          >
-        </template>
+        </div>
       </div>
     </div>
     <StepDescriptions
       v-if="flow.steps?.length"
+      ref="descriptions"
       :items="flow.steps"
       numbered
       columns
+      interactive
+      :active-index="activeStep"
+      :id-prefix="instanceId"
+      @select="toggleStep"
+      @locate="locateStep"
+      @clear="onEscape"
     />
     <p v-if="flow.note" class="flow-note">
       <DiagramText :text="flow.note" />
     </p>
-    <template v-if="$slots.caption" #caption><slot name="caption" /></template>
+    <UiDialog
+      v-if="!inDialog"
+      v-model:open="zoomed"
+      :title="dialogTitle"
+      size="full"
+      close-label="关闭流程图"
+    >
+      <div v-if="zoomed" class="flow-dialog-viewport">
+        <FlowFigure
+          v-model:active-step="activeStep"
+          :flow="flow"
+          :caption="caption"
+          in-dialog
+        />
+      </div>
+    </UiDialog>
+    <template v-if="!inDialog && $slots.caption" #caption
+      ><slot name="caption"
+    /></template>
   </FigureCard>
 </template>
 
@@ -628,6 +1006,75 @@ function blockLabelStyle(marker: {
 /* Candidate widths must take effect before their geometry is read. */
 .flow * {
   transition-property: none;
+}
+.flow--dialog {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.flow--dialog :deep(.figure-card-art) {
+  padding: 0;
+}
+.flow-dialog-viewport {
+  min-height: 100%;
+  padding: var(--space-5);
+  background: var(--surface);
+}
+.flow-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-1) var(--space-2);
+  margin-bottom: var(--space-2);
+}
+.flow-bar-selection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  margin-right: auto;
+}
+.flow-bar-action,
+.flow-zoom-button {
+  min-height: 2rem;
+  padding: 0 var(--space-2);
+  color: var(--ink-soft);
+  font-size: var(--text-sm);
+  transition:
+    background-color var(--duration) var(--ease),
+    color var(--duration) var(--ease);
+}
+.flow-bar-action:hover,
+.flow-zoom-button:hover {
+  color: var(--ink);
+}
+.flow-zoom-button svg {
+  width: 0.95rem;
+  height: 0.95rem;
+  flex-shrink: 0;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.flow-stage-scroll {
+  width: 100%;
+  min-width: 0;
+}
+.flow-stage {
+  width: 100%;
+  min-width: 0;
+}
+.flow--dialog .flow-stage-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  padding-bottom: var(--space-2);
+}
+.flow--dialog .flow-stage {
+  min-width: 44rem;
 }
 .flow-frame {
   max-width: 100%;
@@ -654,16 +1101,39 @@ function blockLabelStyle(marker: {
   inset: 0;
   overflow: visible;
 }
+.flow-edge-group {
+  transition: opacity var(--duration) var(--ease);
+}
+.flow-edge-group--dimmed {
+  opacity: 0.28;
+}
 .flow-edge {
   fill: none;
   stroke: var(--ink-soft);
   stroke-width: 1.5;
+  transition:
+    stroke var(--duration) var(--ease),
+    stroke-width var(--duration) var(--ease);
 }
 .flow-edge--dashed .flow-edge {
   stroke-dasharray: 4 3;
 }
 .flow-arrow {
   fill: var(--ink-soft);
+  transition: fill var(--duration) var(--ease);
+}
+.flow-edge-group--active .flow-edge {
+  stroke: var(--accent);
+  stroke-width: 2.5;
+}
+.flow-edge-group--active .flow-arrow {
+  fill: var(--accent);
+}
+.flow-edge-group--blocked .flow-edge {
+  stroke: var(--danger);
+}
+.flow-edge-group--blocked .flow-arrow {
+  fill: var(--danger);
 }
 .flow-label {
   position: absolute;
@@ -674,6 +1144,22 @@ function blockLabelStyle(marker: {
   font-weight: 500;
   text-align: center;
   line-break: strict;
+  transition:
+    opacity var(--duration) var(--ease),
+    color var(--duration) var(--ease);
+}
+.flow-label--interactive {
+  cursor: pointer;
+}
+.flow-label--active {
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+.flow-label--blocked {
+  color: var(--danger);
+}
+.flow-label--dimmed {
+  opacity: 0.32;
 }
 .flow-label--on {
   background: var(--paper);
@@ -692,6 +1178,21 @@ function blockLabelStyle(marker: {
   position: absolute;
   display: flex;
   flex-direction: column;
+  border-radius: var(--radius);
+  transition: opacity var(--duration) var(--ease);
+}
+.flow-node--stepped {
+  cursor: pointer;
+}
+.flow-node--related {
+  opacity: 0.92;
+}
+.flow-node--dimmed {
+  opacity: 0.35;
+}
+.flow-node--stepped.flow-node--dimmed:hover,
+.flow-node--stepped.flow-node--dimmed:focus-visible {
+  opacity: 0.88;
 }
 .flow-tag {
   margin-bottom: var(--space-1);
@@ -717,6 +1218,17 @@ function blockLabelStyle(marker: {
   color: var(--ink);
   text-align: center;
   line-break: strict;
+  transition:
+    background-color var(--duration) var(--ease),
+    border-color var(--duration) var(--ease),
+    box-shadow var(--duration) var(--ease);
+}
+.flow-node--active .flow-box {
+  border-color: var(--accent-strong);
+  background: var(--accent-soft);
+  box-shadow:
+    inset 0 0 0 1px var(--accent-strong),
+    0 0 0 3px var(--accent-soft);
 }
 .flow-text {
   position: relative;
@@ -730,6 +1242,10 @@ function blockLabelStyle(marker: {
   background: none;
   padding-inline: 1.1em;
 }
+.flow-node--active.flow-node--ask .flow-box {
+  background: none;
+  box-shadow: none;
+}
 .flow-shape {
   position: absolute;
   inset: 0;
@@ -741,6 +1257,15 @@ function blockLabelStyle(marker: {
   fill: var(--accent-soft);
   stroke: var(--accent);
   stroke-width: 1.5;
+  transition:
+    fill var(--duration) var(--ease),
+    stroke var(--duration) var(--ease),
+    stroke-width var(--duration) var(--ease);
+}
+.flow-node--active.flow-node--ask .flow-shape polygon {
+  fill: var(--accent-soft);
+  stroke: var(--accent-strong);
+  stroke-width: 2.25;
 }
 .flow-node--note .flow-box {
   border-color: var(--rule-strong);
@@ -751,9 +1276,21 @@ function blockLabelStyle(marker: {
   border: 2px solid var(--evidence);
   color: var(--evidence);
 }
+.flow-node--active.flow-node--accent .flow-box {
+  border-color: var(--evidence);
+  background: var(--evidence-soft);
+  box-shadow:
+    inset 0 0 0 1px var(--evidence),
+    0 0 0 3px var(--evidence-soft);
+}
 .flow-node--accent .flow-shape polygon {
   fill: var(--evidence-soft);
   stroke: var(--evidence);
+}
+.flow-node--active.flow-node--accent.flow-node--ask .flow-shape polygon {
+  fill: var(--evidence-soft);
+  stroke: var(--evidence);
+  stroke-width: 2.25;
 }
 .flow-node--muted .flow-box {
   border-color: var(--rule-strong);
@@ -777,7 +1314,33 @@ function blockLabelStyle(marker: {
 }
 .flow-step-number {
   position: absolute;
+  padding: 0;
+  border: 0;
+  cursor: pointer;
   transform: translate(-50%, -50%);
+  transition:
+    opacity var(--duration) var(--ease),
+    transform var(--duration) var(--ease),
+    box-shadow var(--duration) var(--ease);
+}
+.flow-step-number--active {
+  z-index: 3;
+  transform: translate(-50%, -50%) scale(1.12);
+  box-shadow:
+    0 0 0 2px var(--surface),
+    0 0 0 4px var(--accent);
+}
+.flow-step-number--active.step-number--blocked {
+  box-shadow:
+    0 0 0 2px var(--surface),
+    0 0 0 4px var(--danger);
+}
+.flow-step-number--dimmed {
+  opacity: 0.35;
+}
+.flow-step-number--dimmed:hover,
+.flow-step-number--dimmed:focus-visible {
+  opacity: 0.9;
 }
 .flow-block {
   position: absolute;
@@ -785,10 +1348,14 @@ function blockLabelStyle(marker: {
   height: var(--figure-block-length);
   background: var(--danger);
   transform: translate(-50%, -50%);
+  transition: opacity var(--duration) var(--ease);
 }
 .flow-block--vertical {
   width: var(--figure-block-length);
   height: var(--figure-block-line);
+}
+.flow-block--dimmed {
+  opacity: 0.32;
 }
 .flow-block-label {
   position: absolute;
@@ -797,6 +1364,14 @@ function blockLabelStyle(marker: {
   font-size: var(--text-xs);
   font-weight: 500;
   line-height: 1.35;
+  cursor: pointer;
+  transition: opacity var(--duration) var(--ease);
+}
+.flow-block-label--active {
+  font-weight: 600;
+}
+.flow-block-label--dimmed {
+  opacity: 0.32;
 }
 .flow:has(.flow-step-number) .flow-frame {
   padding-top: var(--space-4);
@@ -805,5 +1380,16 @@ function blockLabelStyle(marker: {
 .flow-node--stepped .flow-tag {
   padding-right: var(--figure-step-size);
   text-align: left;
+}
+@media (max-width: 640px) {
+  .flow-dialog-viewport {
+    padding: var(--space-3);
+  }
+  .flow--dialog .flow-stage {
+    min-width: 36rem;
+  }
+  .flow--dialog .flow-frame {
+    margin-inline: 0;
+  }
 }
 </style>
