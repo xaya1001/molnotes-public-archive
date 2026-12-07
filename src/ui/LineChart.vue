@@ -11,6 +11,7 @@ import {
 import { SVGRenderer } from "echarts/renderers";
 import type { EChartsType } from "echarts/core";
 import { lineChartAxisBounds } from "./line-chart-axis.ts";
+import { downloadFile } from "./notify.ts";
 
 echarts.use([
   LineChart,
@@ -21,16 +22,21 @@ echarts.use([
   SVGRenderer,
 ]);
 
+export interface ChartPoint {
+  x: number;
+  y: number | null;
+}
+
 /** One plotted series: a line, or scattered points such as measured readings. */
 export interface ChartSeries {
   name: string;
-  points: { x: number; y: number }[];
+  points: ChartPoint[];
   scatter?: boolean;
 }
 
 const props = defineProps<{
   /** The single series, when `series` is not given. */
-  points?: { x: number; y: number }[];
+  points?: ChartPoint[];
   /** Several named series with a legend; scatter ones are drawn as points only. */
   series?: ChartSeries[];
   caption?: string;
@@ -40,6 +46,9 @@ const props = defineProps<{
   xDomain?: readonly [number, number];
   yDomain?: readonly [number, number];
 }>();
+
+const MISSING_LABEL = "未测 / 缺失";
+const SVG_NS = "http://www.w3.org/2000/svg";
 
 const paletteTokens = [
   "--accent",
@@ -70,6 +79,28 @@ function formatValue(value: number) {
   if (!Number.isFinite(value)) return String(value);
   const normalized = Number(value.toPrecision(12));
   return Object.is(normalized, -0) ? "0" : String(normalized);
+}
+
+function formatPointY(value: number | null) {
+  return value === null ? MISSING_LABEL : formatValue(value);
+}
+
+function formatCsvNumber(value: number) {
+  if (!Number.isFinite(value)) return "";
+  return Object.is(value, -0) ? "0" : String(value);
+}
+
+function escapeCsvCell(value: string) {
+  return /[",\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
+}
+
+function exportBaseName() {
+  const raw = (props.caption || `${props.yLabel}-${props.xLabel}`).trim();
+  const safe = raw
+    .replace(/[\\/:*?"<>|\s]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
+  return safe || "chart";
 }
 
 function seriesColorToken(index: number) {
@@ -103,7 +134,7 @@ const activeReadout = computed(() => {
   const entry = activeEntry.value;
   if (!entry) return visibleSeries.value.length ? "" : "当前未显示任何序列";
   const prefix = showLegend.value ? `${entry.series.name}，` : "";
-  return `${prefix}第 ${entry.index + 1}/${entry.total} 点：${props.xLabel} ${formatValue(entry.point.x)}，${props.yLabel} ${formatValue(entry.point.y)}`;
+  return `${prefix}第 ${entry.index + 1}/${entry.total} 点：${props.xLabel} ${formatValue(entry.point.x)}，${props.yLabel} ${formatPointY(entry.point.y)}`;
 });
 
 function syncActivePoint() {
@@ -117,6 +148,11 @@ function syncActivePoint() {
 function syncTooltip() {
   const entry = activeEntry.value;
   if (!chart || !entry || entry.seriesIndex < 0) return;
+  if (entry.point.y === null) {
+    chart.dispatchAction({ type: "hideTip" });
+    chart.dispatchAction({ type: "updateAxisPointer", currTrigger: "leave" });
+    return;
+  }
   chart.dispatchAction({
     type: "showTip",
     seriesIndex: entry.seriesIndex,
@@ -202,10 +238,171 @@ function token(name: string) {
   return getComputedStyle(element.value).getPropertyValue(name).trim();
 }
 
+function paletteValues() {
+  return [
+    token("--accent"),
+    token("--ink"),
+    token("--success") || "#2a7",
+    token("--danger") || "#c33",
+    token("--ink-muted"),
+  ];
+}
+
+function estimateTextWidth(text: string) {
+  let width = 0;
+  for (const ch of text) width += ch.charCodeAt(0) > 0xff ? 12 : 7;
+  return width;
+}
+
+function exportSvg() {
+  if (!element.value || !visibleSeries.value.length) return;
+  const sourceSvg = element.value.querySelector("svg");
+  if (!sourceSvg) return;
+  const svg = sourceSvg.cloneNode(true) as SVGSVGElement;
+
+  const surface = token("--surface") || "#fffdf9";
+  const ink = token("--ink") || "#1c1e22";
+  const font = (token("--font-sans") || "sans-serif").replaceAll('"', "'");
+  const palette = paletteValues();
+
+  svg.setAttribute("xmlns", SVG_NS);
+  svg.setAttribute("font-family", font);
+
+  const viewBoxParts = (svg.getAttribute("viewBox") ?? "")
+    .trim()
+    .split(/\s+/)
+    .map(Number);
+  const width =
+    Number(svg.getAttribute("width")) ||
+    (viewBoxParts.length === 4 ? viewBoxParts[2] : 0) ||
+    element.value.clientWidth ||
+    600;
+  const baseHeight =
+    Number(svg.getAttribute("height")) ||
+    (viewBoxParts.length === 4 ? viewBoxParts[3] : 0) ||
+    height.value;
+
+  let legendHeight = 0;
+  const legendItems: {
+    x: number;
+    y: number;
+    color: string;
+    name: string;
+    scatter?: boolean;
+  }[] = [];
+
+  if (showLegend.value) {
+    const startX = 16;
+    const maxX = Math.max(200, width - 16);
+    let cursorX = startX;
+    let row = 0;
+    const rowStep = 22;
+    for (const item of visibleSeries.value) {
+      const seriesIndex = normalizedSeries.value.indexOf(item);
+      const itemWidth = 22 + estimateTextWidth(item.name) + 16;
+      if (cursorX > startX && cursorX + itemWidth > maxX) {
+        row += 1;
+        cursorX = startX;
+      }
+      legendItems.push({
+        x: cursorX,
+        y: 18 + row * rowStep,
+        color: palette[Math.max(0, seriesIndex) % palette.length],
+        name: item.name,
+        scatter: item.scatter,
+      });
+      cursorX += itemWidth;
+    }
+    legendHeight = 12 + (row + 1) * rowStep;
+  }
+
+  const totalHeight = baseHeight + legendHeight;
+  svg.setAttribute("width", String(width));
+  svg.setAttribute("height", String(totalHeight));
+  svg.setAttribute("viewBox", `0 0 ${width} ${totalHeight}`);
+
+  const existingChildren = [...svg.childNodes];
+  if (legendHeight > 0) {
+    const shifted = document.createElementNS(SVG_NS, "g");
+    shifted.setAttribute("transform", `translate(0, ${legendHeight})`);
+    for (const child of existingChildren) shifted.appendChild(child);
+    svg.appendChild(shifted);
+  }
+
+  const bg = document.createElementNS(SVG_NS, "rect");
+  bg.setAttribute("x", "0");
+  bg.setAttribute("y", "0");
+  bg.setAttribute("width", String(width));
+  bg.setAttribute("height", String(totalHeight));
+  bg.setAttribute("fill", surface);
+  svg.insertBefore(bg, svg.firstChild);
+
+  if (legendItems.length) {
+    const legendGroup = document.createElementNS(SVG_NS, "g");
+    legendGroup.setAttribute("font-family", font);
+    legendGroup.setAttribute("font-size", "12");
+    legendGroup.setAttribute("fill", ink);
+    for (const item of legendItems) {
+      if (item.scatter) {
+        const diamond = document.createElementNS(SVG_NS, "polygon");
+        const cx = item.x + 6;
+        const cy = item.y - 4;
+        diamond.setAttribute(
+          "points",
+          `${cx},${cy - 4} ${cx + 4},${cy} ${cx},${cy + 4} ${cx - 4},${cy}`,
+        );
+        diamond.setAttribute("fill", item.color);
+        legendGroup.appendChild(diamond);
+      } else {
+        const line = document.createElementNS(SVG_NS, "line");
+        line.setAttribute("x1", String(item.x));
+        line.setAttribute("y1", String(item.y - 4));
+        line.setAttribute("x2", String(item.x + 14));
+        line.setAttribute("y2", String(item.y - 4));
+        line.setAttribute("stroke", item.color);
+        line.setAttribute("stroke-width", "2");
+        legendGroup.appendChild(line);
+      }
+      const label = document.createElementNS(SVG_NS, "text");
+      label.setAttribute("x", String(item.x + 20));
+      label.setAttribute("y", String(item.y));
+      label.textContent = item.name;
+      legendGroup.appendChild(label);
+    }
+    svg.insertBefore(legendGroup, bg.nextSibling);
+  }
+
+  const serialized =
+    '<?xml version="1.0" encoding="UTF-8"?>\n' +
+    new XMLSerializer().serializeToString(svg);
+  downloadFile(
+    serialized,
+    `${exportBaseName()}.svg`,
+    "image/svg+xml;charset=utf-8",
+  );
+}
+
+function exportCsv() {
+  if (!visibleSeries.value.length) return;
+  const rows: string[][] = [["序列", props.xLabel, props.yLabel]];
+  for (const item of visibleSeries.value) {
+    for (const point of item.points) {
+      rows.push([
+        item.name,
+        formatCsvNumber(point.x),
+        point.y === null ? "" : formatCsvNumber(point.y),
+      ]);
+    }
+  }
+  const csv = rows.map((row) => row.map(escapeCsvCell).join(",")).join("\r\n");
+  downloadFile(csv, `${exportBaseName()}.csv`, "text/csv;charset=utf-8");
+}
+
 function render() {
+  const surface = token("--surface") || "#fffdf9";
   const ink = token("--ink-muted");
   const rule = token("--rule");
-  const font = token("--font-sans");
+  const font = token("--font-sans").replaceAll('"', "'");
   const axis = {
     type: "value" as const,
     nameTextStyle: { color: ink, fontFamily: font, fontSize: 12 },
@@ -213,19 +410,14 @@ function render() {
     axisLine: { lineStyle: { color: token("--rule-strong") } },
     splitLine: { lineStyle: { color: rule } },
   };
-  const palette = [
-    token("--accent"),
-    token("--ink"),
-    token("--success") || "#2a7",
-    token("--danger") || "#c33",
-    token("--ink-muted"),
-  ];
+  const palette = paletteValues();
   const series = normalizedSeries.value;
   const selected = Object.fromEntries(
     series.map((item) => [item.name, !hiddenSeries.value[item.name]]),
   );
   chart?.setOption(
     {
+      backgroundColor: surface,
       grid: {
         left: 54,
         right: 18,
@@ -236,7 +428,19 @@ function render() {
         show: false,
         selected,
       },
-      tooltip: { trigger: "axis", textStyle: { fontFamily: font } },
+      tooltip: {
+        trigger: "axis",
+        textStyle: { fontFamily: font },
+        valueFormatter: (value: unknown) => {
+          const scalar = Array.isArray(value) ? value[1] : value;
+          return scalar === null ||
+            scalar === undefined ||
+            scalar === "" ||
+            (typeof scalar === "number" && !Number.isFinite(scalar))
+            ? MISSING_LABEL
+            : formatValue(Number(scalar));
+        },
+      },
       xAxis: {
         ...axis,
         ...lineChartAxisBounds(series, "x", props.xDomain),
@@ -252,6 +456,7 @@ function render() {
       series: series.map((item, i) => ({
         name: item.name,
         type: item.scatter ? "scatter" : "line",
+        ...(item.scatter ? {} : { connectNulls: false }),
         data: item.points.map(({ x, y }) => [x, y]),
         symbolSize: item.scatter ? 9 : 6,
         symbol: item.scatter ? "diamond" : "circle",
@@ -307,28 +512,48 @@ onBeforeUnmount(() => {
 
 <template>
   <FigureCard :caption="caption">
-    <div
-      v-if="showLegend"
-      class="chart-legend"
-      role="group"
-      aria-label="曲线图例"
-    >
-      <button
-        v-for="(item, i) in normalizedSeries"
-        :key="item.name"
-        type="button"
-        class="chart-legend-item"
-        :aria-pressed="!hiddenSeries[item.name]"
-        @click="toggleSeries(item.name)"
+    <div class="chart-toolbar">
+      <div
+        v-if="showLegend"
+        class="chart-legend"
+        role="group"
+        aria-label="曲线图例"
       >
-        <span
-          class="chart-legend-swatch"
-          :class="{ 'chart-legend-swatch--scatter': item.scatter }"
-          :style="{ '--series-color': seriesColorToken(i) }"
-          aria-hidden="true"
-        />
-        <span class="chart-legend-label">{{ item.name }}</span>
-      </button>
+        <button
+          v-for="(item, i) in normalizedSeries"
+          :key="item.name"
+          type="button"
+          class="chart-legend-item"
+          :aria-pressed="!hiddenSeries[item.name]"
+          @click="toggleSeries(item.name)"
+        >
+          <span
+            class="chart-legend-swatch"
+            :class="{ 'chart-legend-swatch--scatter': item.scatter }"
+            :style="{ '--series-color': seriesColorToken(i) }"
+            aria-hidden="true"
+          />
+          <span class="chart-legend-label">{{ item.name }}</span>
+        </button>
+      </div>
+      <div class="chart-actions">
+        <button
+          type="button"
+          class="button button--quiet table-card-action"
+          :disabled="!visibleSeries.length"
+          @click="exportSvg"
+        >
+          导出 SVG
+        </button>
+        <button
+          type="button"
+          class="button button--quiet table-card-action"
+          :disabled="!visibleSeries.length"
+          @click="exportCsv"
+        >
+          导出 CSV
+        </button>
+      </div>
     </div>
     <div
       ref="element"
@@ -376,7 +601,12 @@ onBeforeUnmount(() => {
                 >
                   <th v-if="showLegend" scope="row">{{ item.name }}</th>
                   <td data-numeric="">{{ formatValue(point.x) }}</td>
-                  <td data-numeric="">{{ formatValue(point.y) }}</td>
+                  <td
+                    :data-numeric="point.y === null ? undefined : ''"
+                    :class="{ 'chart-data-missing': point.y === null }"
+                  >
+                    {{ formatPointY(point.y) }}
+                  </td>
                 </tr>
               </template>
             </tbody>
@@ -389,12 +619,33 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.chart-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
 .chart-legend {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
-  margin-bottom: var(--space-2);
+}
+
+.chart-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  margin-left: auto;
+}
+
+.chart-actions .button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .chart-legend-item {
@@ -494,6 +745,10 @@ onBeforeUnmount(() => {
 
 .chart-data-table td[data-numeric] {
   font-variant-numeric: tabular-nums;
+}
+
+.chart-data-missing {
+  color: var(--ink-muted);
 }
 
 .chart-data-empty {

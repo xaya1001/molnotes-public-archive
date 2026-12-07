@@ -7,12 +7,12 @@ import {
   extractTableTsv,
   copyTableText,
 } from "../table-card.ts";
-import { computed, onBeforeUnmount, ref } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { tableTextAlign, tableColumnStyle } from "./table-text.ts";
 import { provideTableStructureScales } from "./table-structure-scale.ts";
 import TableText from "./TableText.vue";
 import TableStructure from "./TableStructure.vue";
-import type { TableRow, TableSpan } from "./blocks.ts";
+import type { TableCell, TableRow, TableSpan } from "./blocks.ts";
 import { paragraphPieces, sourceIdsOf } from "./chapter-text.ts";
 import { useTopic } from "./context.ts";
 import TopicRefs from "./TopicRefs.vue";
@@ -30,7 +30,22 @@ const props = defineProps<{
   rows: TableRow[];
   note?: string;
   rowHeader?: boolean;
+  sortable?: boolean;
 }>();
+
+type SortDirection = "asc" | "desc";
+interface IndexedRow {
+  row: TableRow;
+  key: number;
+}
+
+const EMPTY_CELL_PATTERN = /^(?:|-+|--+|—|–|−|n\/?a|未测|无|缺失)$/i;
+const SORTABLE_NUMBER_PATTERN =
+  /^(?:[<>≤≥~≈]\s*)?([+-]?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)(?:\s*(?:%|°[CF]|mol%|wt%|v\/v|kJ\/mol|kcal\/mol|[pnuµμmk]?M|[pnuµμmk]?g(?:\/(?:mL|kg|L))?|[pnuµμm]?L(?:\/(?:min|h))?|ms|min|[hsd]|equiv|eq\.?|kDa|Da|Å|nm|ppm|MHz|kHz|Hz|mbar|bar|atm|MPa|kPa|Pa|[hsm]⁻¹|K))?$/i;
+const naturalCollator = new Intl.Collator("zh-CN", {
+  numeric: true,
+  sensitivity: "base",
+});
 const groups = computed(() => {
   const result: { label: string; colspan: number }[] = [];
   for (let column = 1; column <= props.columns.length;) {
@@ -109,6 +124,132 @@ const { content } = useTopic();
 const sourceIds = sourceIdsOf(content.sources);
 const pieces = (cell: string) =>
   paragraphPieces(cell, [], new Set(), sourceIds);
+
+const dataRowCount = computed(
+  () => props.rows.filter((row) => typeof row !== "string").length,
+);
+const canSort = computed(
+  () =>
+    Boolean(props.sortable) && !props.spans?.length && dataRowCount.value >= 2,
+);
+const sortColumn = ref<number | null>(null);
+const sortDirection = ref<SortDirection>("asc");
+
+watch(
+  () => [canSort.value, props.columns.length] as const,
+  ([enabled, colCount]) => {
+    if (
+      !enabled ||
+      (sortColumn.value !== null && sortColumn.value >= colCount)
+    ) {
+      sortColumn.value = null;
+      sortDirection.value = "asc";
+    }
+  },
+);
+
+function toggleSort(columnIndex: number) {
+  if (!canSort.value) return;
+  if (sortColumn.value !== columnIndex) {
+    sortColumn.value = columnIndex;
+    sortDirection.value = "asc";
+  } else if (sortDirection.value === "asc") {
+    sortDirection.value = "desc";
+  } else {
+    sortColumn.value = null;
+    sortDirection.value = "asc";
+  }
+}
+
+function ariaSort(columnIndex: number) {
+  if (!canSort.value) return undefined;
+  if (sortColumn.value !== columnIndex) return "none";
+  return sortDirection.value === "asc" ? "ascending" : "descending";
+}
+
+function cellSortKey(cell: TableCell) {
+  let raw = "";
+  if (typeof cell === "string") {
+    raw = pieces(cell)
+      .filter((piece) => piece.kind === "text")
+      .map((piece) => piece.text)
+      .join(" ");
+  } else if ("text" in cell) {
+    raw = cell.text;
+  }
+  const normalized = raw
+    .replaceAll("**", "")
+    .replaceAll("\u00a0", " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (EMPTY_CELL_PATTERN.test(normalized)) {
+    return { empty: true as const, number: null, text: "" };
+  }
+  const asciiMinus = normalized.replaceAll("−", "-");
+  const match = SORTABLE_NUMBER_PATTERN.exec(asciiMinus);
+  if (match) {
+    const parsed = Number(match[1].replaceAll(",", ""));
+    if (Number.isFinite(parsed)) {
+      return { empty: false as const, number: parsed, text: normalized };
+    }
+  }
+  return { empty: false as const, number: null, text: normalized };
+}
+
+function sortDataSection(
+  section: { row: TableCell[]; key: number }[],
+  columnIndex: number,
+  direction: SortDirection,
+) {
+  const factor = direction === "asc" ? 1 : -1;
+  return section
+    .map((entry) => ({
+      ...entry,
+      sort: cellSortKey(entry.row[columnIndex]),
+    }))
+    .sort((a, b) => {
+      if (a.sort.empty && b.sort.empty) return a.key - b.key;
+      if (a.sort.empty) return 1;
+      if (b.sort.empty) return -1;
+      let order = 0;
+      if (a.sort.number !== null && b.sort.number !== null) {
+        order = a.sort.number - b.sort.number;
+      } else if (a.sort.number !== null) {
+        order = -1;
+      } else if (b.sort.number !== null) {
+        order = 1;
+      } else {
+        order = naturalCollator.compare(a.sort.text, b.sort.text);
+      }
+      if (order !== 0) return order * factor;
+      return a.key - b.key;
+    })
+    .map(({ row, key }) => ({ row, key }));
+}
+
+const displayedRows = computed<IndexedRow[]>(() => {
+  const indexed = props.rows.map((row, key) => ({ row, key }));
+  if (!canSort.value || sortColumn.value === null) return indexed;
+  const columnIndex = sortColumn.value;
+  const direction = sortDirection.value;
+  const result: IndexedRow[] = [];
+  let section: { row: TableCell[]; key: number }[] = [];
+  const flush = () => {
+    if (!section.length) return;
+    result.push(...sortDataSection(section, columnIndex, direction));
+    section = [];
+  };
+  for (const entry of indexed) {
+    if (typeof entry.row === "string") {
+      flush();
+      result.push(entry);
+    } else {
+      section.push({ row: entry.row, key: entry.key });
+    }
+  }
+  flush();
+  return result;
+});
 </script>
 
 <template>
@@ -166,17 +307,56 @@ const pieces = (cell: string) =>
               v-for="(column, i) in columns"
               :key="column"
               scope="col"
+              :aria-sort="ariaSort(i)"
               :class="{ 'short-heading': tableTextAlign(column) === 'center' }"
               :style="{ textAlign: columnStyles[i].textAlign }"
             >
-              <TableText :text="column" />
+              <button
+                v-if="canSort"
+                type="button"
+                class="table-sort-button"
+                :class="{
+                  'table-sort-button--start':
+                    columnStyles[i].textAlign === 'start',
+                  'table-sort-button--active': sortColumn === i,
+                }"
+                @click="toggleSort(i)"
+              >
+                <span class="table-sort-label"
+                  ><TableText :text="column"
+                /></span>
+                <svg
+                  class="table-sort-icon"
+                  width="12"
+                  height="12"
+                  viewBox="0 0 12 12"
+                  aria-hidden="true"
+                  focusable="false"
+                >
+                  <path
+                    d="M6 1.75L9 5H3L6 1.75Z"
+                    :class="{
+                      'table-sort-arrow--active':
+                        sortColumn === i && sortDirection === 'asc',
+                    }"
+                  />
+                  <path
+                    d="M6 10.25L3 7H9L6 10.25Z"
+                    :class="{
+                      'table-sort-arrow--active':
+                        sortColumn === i && sortDirection === 'desc',
+                    }"
+                  />
+                </svg>
+              </button>
+              <TableText v-else :text="column" />
             </th>
           </tr>
         </thead>
         <tbody>
           <tr
-            v-for="(row, r) in rows"
-            :key="r"
+            v-for="{ row, key } in displayedRows"
+            :key="key"
             :class="{ 'group-row': typeof row === 'string' }"
           >
             <th
@@ -283,19 +463,58 @@ const pieces = (cell: string) =>
                 v-for="(column, i) in columns"
                 :key="column"
                 scope="col"
+                :aria-sort="ariaSort(i)"
                 :class="{
                   'short-heading': tableTextAlign(column) === 'center',
                 }"
                 :style="{ textAlign: columnStyles[i].textAlign }"
               >
-                <TableText :text="column" />
+                <button
+                  v-if="canSort"
+                  type="button"
+                  class="table-sort-button"
+                  :class="{
+                    'table-sort-button--start':
+                      columnStyles[i].textAlign === 'start',
+                    'table-sort-button--active': sortColumn === i,
+                  }"
+                  @click="toggleSort(i)"
+                >
+                  <span class="table-sort-label"
+                    ><TableText :text="column"
+                  /></span>
+                  <svg
+                    class="table-sort-icon"
+                    width="12"
+                    height="12"
+                    viewBox="0 0 12 12"
+                    aria-hidden="true"
+                    focusable="false"
+                  >
+                    <path
+                      d="M6 1.75L9 5H3L6 1.75Z"
+                      :class="{
+                        'table-sort-arrow--active':
+                          sortColumn === i && sortDirection === 'asc',
+                      }"
+                    />
+                    <path
+                      d="M6 10.25L3 7H9L6 10.25Z"
+                      :class="{
+                        'table-sort-arrow--active':
+                          sortColumn === i && sortDirection === 'desc',
+                      }"
+                    />
+                  </svg>
+                </button>
+                <TableText v-else :text="column" />
               </th>
             </tr>
           </thead>
           <tbody>
             <tr
-              v-for="(row, r) in rows"
-              :key="r"
+              v-for="{ row, key } in displayedRows"
+              :key="key"
               :class="{ 'group-row': typeof row === 'string' }"
             >
               <th
@@ -379,5 +598,58 @@ const pieces = (cell: string) =>
 .group-row th {
   text-align: left;
   padding-block: var(--space-3) var(--space-1);
+}
+.table-sort-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  width: 100%;
+  min-height: 2rem;
+  padding: var(--space-1);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  cursor: pointer;
+  transition:
+    color var(--duration) var(--ease),
+    background-color var(--duration) var(--ease);
+}
+.short-heading .table-sort-label {
+  white-space: nowrap;
+}
+.table-sort-button--start {
+  justify-content: flex-start;
+}
+.table-sort-button:hover {
+  background: var(--paper-deep);
+  color: var(--ink);
+}
+.table-sort-button--active {
+  color: var(--ink);
+  font-weight: 500;
+}
+.table-sort-label {
+  min-width: 0;
+}
+.table-sort-icon {
+  flex: none;
+  fill: currentColor;
+  opacity: 0.45;
+  transition: opacity var(--duration) var(--ease);
+}
+.table-sort-button:hover .table-sort-icon,
+.table-sort-button--active .table-sort-icon {
+  opacity: 1;
+}
+.table-sort-button--active .table-sort-icon path {
+  opacity: 0.25;
+}
+.table-sort-icon path.table-sort-arrow--active {
+  fill: var(--accent);
+  opacity: 1;
 }
 </style>

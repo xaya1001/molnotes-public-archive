@@ -748,17 +748,39 @@ test("design and ranking exercises are checked", () => {
     assert.throws(() => validateTopicContent(blocksContent(blocks)), message);
 });
 
-test("chart domains, diagnostic summaries and atom sets with a choice are checked", () => {
+test("chart domains, null gaps, table sortable contract, diagnostic summaries and atom sets with a choice are checked", () => {
   assert.doesNotThrow(() =>
     validateTopicContent(
       blocksContent([
         {
           type: "chart",
-          points: [{ x: -2, y: 1 }],
+          points: [
+            { x: -2, y: 1 },
+            { x: 0, y: null },
+            { x: 4, y: 12 },
+          ],
           xLabel: "x",
           yLabel: "y",
           xDomain: [-2, 5],
           yDomain: [0, 100],
+        },
+        {
+          type: "table",
+          caption: "可排序普通表",
+          columns: ["样本", "读数"],
+          rows: [
+            ["S-1", "12.5"],
+            ["S-2", "8.0"],
+          ],
+          sortable: true,
+        },
+        {
+          type: "table",
+          caption: "含跨列表头不可排序",
+          columns: ["样本", "数值"],
+          spans: [{ label: "分组", from: 1, to: 2 }],
+          rows: [["S-1", "10"]],
+          sortable: false,
         },
         { type: "diagnostic-summary", title: "你的阅读建议" },
         {
@@ -775,21 +797,120 @@ test("chart domains, diagnostic summaries and atom sets with a choice are checke
       ]),
     ),
   );
-  assert.throws(
-    () =>
-      validateTopicContent(
-        blocksContent([
-          {
-            type: "chart",
-            points: [{ x: 0, y: 1 }],
-            xLabel: "x",
-            yLabel: "y",
-            xDomain: [5, 1],
-          },
-        ]),
-      ),
-    /xDomain must be \[min, max\]/,
-  );
+  for (const [blocks, message] of [
+    [
+      [
+        {
+          type: "chart",
+          points: [
+            { x: 0, y: 1 },
+            { x: 2, y: 3 },
+          ],
+          xLabel: "x",
+          yLabel: "y",
+          xDomain: [5, 1],
+        },
+      ],
+      /xDomain must be \[min, max\]/,
+    ],
+    [
+      [
+        {
+          type: "chart",
+          points: [
+            { x: 0, y: null },
+            { x: 1, y: null },
+          ],
+          xLabel: "x",
+          yLabel: "y",
+        },
+      ],
+      /at least two finite y values/,
+    ],
+    [
+      [
+        {
+          type: "chart",
+          points: [
+            { x: 0, y: 1 },
+            { x: 1, y: null },
+          ],
+          xLabel: "x",
+          yLabel: "y",
+        },
+      ],
+      /at least two finite y values/,
+    ],
+    [
+      [
+        {
+          type: "chart",
+          points: [{ x: 0, y: 1 }],
+          xLabel: "x",
+          yLabel: "y",
+        },
+      ],
+      /at least two finite y values/,
+    ],
+    [
+      [
+        {
+          type: "chart",
+          points: [
+            { x: null, y: 1 },
+            { x: 1, y: 2 },
+            { x: 2, y: 3 },
+          ],
+          xLabel: "x",
+          yLabel: "y",
+        },
+      ],
+      /points must be \{ x, y \} numbers or y: null gaps/,
+    ],
+    [
+      [
+        {
+          type: "chart",
+          points: [
+            { x: Number.NaN, y: 1 },
+            { x: 1, y: 2 },
+          ],
+          xLabel: "x",
+          yLabel: "y",
+        },
+      ],
+      /points must be \{ x, y \} numbers or y: null gaps/,
+    ],
+    [
+      [
+        {
+          type: "table",
+          caption: "非法 sortable",
+          columns: ["a", "b"],
+          rows: [["1", "2"]],
+          sortable: "yes",
+        },
+      ],
+      /sortable must be a boolean/,
+    ],
+    [
+      [
+        {
+          type: "table",
+          caption: "spans 与 sortable 互斥",
+          columns: ["a", "b"],
+          spans: [{ label: "组", from: 1, to: 2 }],
+          rows: [
+            ["1", "2"],
+            ["3", "4"],
+          ],
+          sortable: true,
+        },
+      ],
+      /sortable cannot be combined with spans/,
+    ],
+  ] as [unknown[], RegExp][])
+    assert.throws(() => validateTopicContent(blocksContent(blocks)), message);
 });
 
 test("timeline and flow blocks are checked, may keep their value in data and are searchable", () => {

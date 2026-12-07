@@ -1,5 +1,5 @@
 export function lineChartAxisBounds(
-  series: readonly { points: readonly { x: number; y: number }[] }[],
+  series: readonly { points: readonly { x: number; y: number | null }[] }[],
   coordinate: "x" | "y",
   domain?: readonly [number, number],
 ) {
@@ -7,7 +7,7 @@ export function lineChartAxisBounds(
   const hasNegative = series.some(({ points }) =>
     points.some((point) => {
       const value = point[coordinate];
-      return value < 0 && Number.isFinite(value);
+      return value !== null && value < 0 && Number.isFinite(value);
     }),
   );
   // Let ECharts choose ticks for an automatic bound. Passing undefined

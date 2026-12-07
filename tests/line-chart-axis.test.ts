@@ -37,11 +37,12 @@ test("all-negative axes remain automatic unless the caller fixes their bounds", 
   });
 });
 
-test("nonnegative data keeps the zero baseline", () => {
+test("nonnegative data keeps the zero baseline and ignores null y gaps", () => {
   const series = [
     {
       points: [
         { x: 1, y: 0 },
+        { x: 2, y: null },
         { x: 4, y: 5 },
       ],
     },
@@ -49,4 +50,19 @@ test("nonnegative data keeps the zero baseline", () => {
 
   assert.deepEqual(lineChartAxisBounds(series, "x"), fromZero);
   assert.deepEqual(lineChartAxisBounds(series, "y"), fromZero);
+  assert.deepEqual(
+    lineChartAxisBounds(
+      [
+        {
+          points: [
+            { x: 1, y: null },
+            { x: 2, y: -3 },
+            { x: 4, y: 5 },
+          ],
+        },
+      ],
+      "y",
+    ),
+    automatic,
+  );
 });

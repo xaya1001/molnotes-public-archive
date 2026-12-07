@@ -212,15 +212,21 @@ function tableRows(
 function points(
   value: unknown,
   where: string,
-): asserts value is { x: number; y: number }[] {
+): asserts value is { x: number; y: number | null }[] {
   assert(
     isList(value) &&
       value.length > 0 &&
       value.every(
-        (point) =>
-          isObject(point) && isFiniteNumber(point.x) && isFiniteNumber(point.y),
+        (point): point is { x: number; y: number | null } =>
+          isObject(point) &&
+          isFiniteNumber(point.x) &&
+          (point.y === null || isFiniteNumber(point.y)),
       ),
-    `${where} points must be { x, y } numbers`,
+    `${where} points must be { x, y } numbers or y: null gaps`,
+  );
+  assert(
+    value.filter((point) => isFiniteNumber(point.y)).length >= 2,
+    `${where} points need at least two finite y values`,
   );
 }
 
@@ -532,7 +538,7 @@ export const blockFields: Record<string, string[]> = {
   molecules: "items caption".split(" "),
   substituents: "site variants".split(" "),
   "substrate-scope": ["scope"],
-  table: "caption columns spans rows note rowHeader".split(" "),
+  table: "caption columns spans rows note rowHeader sortable".split(" "),
   spectrum: "molecule peaks caption assignAfter".split(" "),
   "data-table":
     "table title label noun idLabel missing defaultX defaultY".split(" "),
@@ -805,6 +811,14 @@ export function validateBlocks(
         assert(
           block.rowHeader === undefined || typeof block.rowHeader === "boolean",
           `${here} rowHeader must be a boolean`,
+        );
+        assert(
+          block.sortable === undefined || typeof block.sortable === "boolean",
+          `${here} sortable must be a boolean`,
+        );
+        assert(
+          !(block.sortable === true && block.spans !== undefined),
+          `${here} sortable cannot be combined with spans`,
         );
         break;
       }
