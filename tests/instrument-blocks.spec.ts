@@ -143,11 +143,11 @@ test("the data explorer sorts, keeps bounds marked and leaves missing cells out 
     ),
   ).toBe(true);
 
-  const svg = explorer.locator("svg");
+  const svg = explorer.getByRole("group", { name: /^散点图：/ });
   await svg.evaluate((el) => el.scrollIntoView({ block: "center" }));
   const benzenePoint = explorer.getByRole("button", { name: /^苯（/ });
   const benzeneMarkBox = (await benzenePoint.locator(".mark").boundingBox())!;
-  const haloBoxes = await explorer.locator("svg .hit-halo").evaluateAll((els) =>
+  const haloBoxes = await svg.locator(".hit-halo").evaluateAll((els) =>
     els.map((el) => {
       const rect = el.getBoundingClientRect();
       return { width: rect.width, height: rect.height };
