@@ -10,6 +10,7 @@ import {
 } from "echarts/components";
 import { SVGRenderer } from "echarts/renderers";
 import type { EChartsType } from "echarts/core";
+import { lineChartAxisBounds } from "./line-chart-axis.ts";
 
 echarts.use([
   LineChart,
@@ -35,7 +36,7 @@ const props = defineProps<{
   caption?: string;
   xLabel: string;
   yLabel: string;
-  /** Fixed axis range; without it the axis starts at 0 and follows the data. */
+  /** Fixed axis range; otherwise the axis follows the data, starting at 0 for nonnegative values. */
   xDomain?: readonly [number, number];
   yDomain?: readonly [number, number];
 }>();
@@ -49,16 +50,12 @@ function token(name: string) {
   return getComputedStyle(element.value).getPropertyValue(name).trim();
 }
 
-const range = (domain?: readonly [number, number]) =>
-  domain ? { min: domain[0], max: domain[1] } : {};
-
 function render() {
   const ink = token("--ink-muted");
   const rule = token("--rule");
   const font = token("--font-sans");
   const axis = {
     type: "value" as const,
-    min: 0,
     nameTextStyle: { color: ink, fontFamily: font, fontSize: 12 },
     axisLabel: { color: ink, fontFamily: font, fontSize: 12 },
     axisLine: { lineStyle: { color: token("--rule-strong") } },
@@ -88,12 +85,16 @@ function render() {
       tooltip: { trigger: "axis", textStyle: { fontFamily: font } },
       xAxis: {
         ...axis,
-        ...range(props.xDomain),
+        ...lineChartAxisBounds(series, "x", props.xDomain),
         name: props.xLabel,
         nameLocation: "middle",
         nameGap: 30,
       },
-      yAxis: { ...axis, ...range(props.yDomain), name: props.yLabel },
+      yAxis: {
+        ...axis,
+        ...lineChartAxisBounds(series, "y", props.yDomain),
+        name: props.yLabel,
+      },
       series: series.map((item, i) => ({
         name: item.name,
         type: item.scatter ? "scatter" : "line",

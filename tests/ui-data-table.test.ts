@@ -275,6 +275,62 @@ test("an alternate in a unit the column does not have, or without a source, is r
   );
 });
 
+test("overflowing conversions remain visible in the table and are excluded from the plot", () => {
+  const raw = ">9" + "0".repeat(307);
+  const {
+    columns: [offset],
+    rows,
+  } = defineDataTable({
+    columns: [
+      {
+        key: "offset",
+        label: "Offset",
+        unit: "m",
+        sourceUnit: "km",
+        shift: 3,
+        scale: "linear",
+      },
+    ],
+    alternates: {
+      source: "Second reading",
+      listed: "Listed",
+      alternate: "Alternate",
+      legend: "Alternate reading",
+    },
+    rows: [
+      { id: "overflow", label: "Overflow", values: { offset: { raw } } },
+      { id: "missing", label: "Missing", values: {} },
+      {
+        id: "finite",
+        label: "Finite",
+        values: {
+          offset: {
+            raw: "2",
+            alternate: { raw, unit: "km", where: "Sample" },
+          },
+        },
+      },
+    ],
+  });
+
+  assert.equal(
+    formatValue(rows[0].values.offset, offset),
+    ">90" + ",000".repeat(103),
+  );
+  assert.equal(formatValue(rows[1].values.offset, offset), "—");
+  assert.equal(plotValue(rows[0].values.offset, offset), undefined);
+  const points = scatterPoints(rows, offset, offset, "listed");
+  assert.deepEqual(
+    points.map(({ id, x, y }) => [id, x, y]),
+    [["finite", 2000, 2000]],
+  );
+  assert.equal(points[0].other, undefined);
+  assert.deepEqual(scatterPoints(rows, offset, offset, "alternate"), []);
+  const { min, max } = axisDomain(rows, offset, "listed");
+  assert.ok(Number.isFinite(min) && min <= 2000);
+  assert.ok(Number.isFinite(max) && max >= 2000);
+});
+
 test("sorting puts missing values last in both directions and a bound next to the same exact value", () => {
   const ids = (key: string, direction: "asc" | "desc") =>
     sortRows(table.rows, key, direction).map((r) => r.id);

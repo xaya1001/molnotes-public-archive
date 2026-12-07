@@ -846,15 +846,20 @@ export function validateBlocks(
       case "data-table":
         text(block.title, `${here} title`);
         text(block.label, `${here} label`);
-        for (const name of [
-          "noun",
-          "idLabel",
-          "missing",
-          "defaultX",
-          "defaultY",
-        ])
+        for (const name of ["noun", "idLabel", "missing"])
           optionalText(block[name], `${here} ${name}`);
-        field("table", (table, w) => defined(defineDataTable, table, w));
+        field("table", (table, w) => {
+          const { columns } = defined(defineDataTable, table, w);
+          for (const name of ["defaultX", "defaultY"]) {
+            const key = block[name];
+            if (key === undefined) continue;
+            text(key, `${here} ${name}`);
+            assert(
+              columns.some((column) => column.key === key),
+              `${here} ${name}: Unknown column: ${key}`,
+            );
+          }
+        });
         break;
       case "structure-lab":
         field("set", (set, w) => {

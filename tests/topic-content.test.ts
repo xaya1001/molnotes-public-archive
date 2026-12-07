@@ -440,6 +440,46 @@ test("bad data component input and unknown exercise kinds are rejected with the 
     assert.throws(() => validateTopicContent(blocksContent(blocks)), message);
 });
 
+test("inline and referenced data tables need at least one column and known default axes", () => {
+  const block = { type: "data-table", title: "t", label: "l" };
+  const empty = { columns: [], rows: [] };
+
+  for (const referenced of [false, true]) {
+    assert.throws(
+      () =>
+        validateTopicContent(
+          blocksContent(
+            [{ ...block, table: referenced ? "readings" : empty }],
+            {
+              data: { readings: empty },
+            },
+          ),
+        ),
+      /\(data-table\) table: Table needs at least one column/,
+    );
+
+    const tableBlock = {
+      ...block,
+      table: referenced ? "readings" : tableInput,
+      defaultX: "ic50",
+      defaultY: "ic50",
+    };
+    const extra = { data: { readings: tableInput } };
+    assert.doesNotThrow(() =>
+      validateTopicContent(blocksContent([tableBlock], extra)),
+    );
+    for (const axis of ["defaultX", "defaultY"]) {
+      assert.throws(
+        () =>
+          validateTopicContent(
+            blocksContent([{ ...tableBlock, [axis]: "unknown" }], extra),
+          ),
+        new RegExp(`\\(data-table\\) ${axis}: Unknown column: unknown`),
+      );
+    }
+  }
+});
+
 test("number exercises, lab presets and reveal, linked cells and sources blocks", () => {
   const value = blocksContent(
     [
