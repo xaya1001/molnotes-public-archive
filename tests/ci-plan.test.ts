@@ -8,12 +8,13 @@ test("documentation and routing-rule edits use the docs lane", () => {
     "docs",
   );
 });
-test("runtime, content fixture and deployment edits require full checks", () => {
+test("runtime, content fixture, deployment and workflow edits require full checks", () => {
   for (const path of [
     "src/ui/topic/records.ts",
     "tests/fixtures/content/notes/reader-test/first.md",
     "compose.yml",
     "package-lock.json",
+    ".github/workflows/check.yml",
   ]) {
     const expected = "full";
     assert.equal(planChangedFiles([path]).mode, expected);

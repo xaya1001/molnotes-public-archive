@@ -67,6 +67,11 @@ jobs:
           fi
           echo "${RUNNER_TEMP}/python/bin" >> "${GITHUB_PATH}"
           echo "MOLNOTES_PYTHON=${RUNNER_TEMP}/python/bin/python3" >> "${GITHUB_ENV}"
+      - name: Prepare script and workflow checks
+        if: steps.plan.outputs.mode == 'full'
+        run: &prepare_static_checks |
+          "${RUNNER_TEMP}/python/bin/python3" -m pip install --quiet ruff==0.17.6 PyYAML==6.0.3
+          shellcheck --version
       - run: npm ci
       - run: npm run format:check
       - run: npm run check
@@ -96,6 +101,9 @@ jobs:
           fi
           echo "${RUNNER_TEMP}/python/bin" >> "${GITHUB_PATH}"
           echo "MOLNOTES_PYTHON=${RUNNER_TEMP}/python/bin/python3" >> "${GITHUB_ENV}"
+      - name: Prepare script and workflow checks
+        if: github.event_name == 'push' && steps.plan.outputs.mode == 'full'
+        run: *prepare_static_checks
       - run: npm ci
         if: github.event_name == 'push' || steps.plan.outputs.mode == 'full'
       - run: npm run format:check
